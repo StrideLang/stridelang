@@ -1,4 +1,5 @@
 #include "stridec/board_builder.hpp"
+#include "stridec/command_flasher.hpp"
 
 #include "stride/parser/ast.h"
 #include "stride/utils/featureresolver.h"
@@ -292,7 +293,8 @@ void printUnifiedHelp(std::ostream &os, const std::string &mode) {
        << "  --probe                  Flash using the board's debug probe "
           "(e.g. OpenOCD/SWD)\n"
        << "  --upload-method=<name>   Override board upload method "
-          "(picotool, openocd, swd, probe-rs, auto, ...)\n"
+          "(picotool, openocd, swd, probe-rs, auto, or a commandFlasher's "
+          "name, ...)\n"
        << "  --probe-interface=<cfg>  Override OpenOCD probe interface config "
           "(implies --probe)\n"
        << "  --no-prompt              Do not prompt interactively for BOOTSEL "
@@ -623,15 +625,92 @@ std::string resolveFlashMethod(const ResolvedHardware &hw,
       if (const auto *k = flasherKind(f.kind); k && k->probe) {
         return k->runner;
       }
+      if (isCommandFlasher(f) && f.flag("probe", false)) {
+        return commandFlasherRunner(f);
+      }
     }
     return "openocd";
   }
   if (auto f = hw.defaultFlasher()) {
+    if (isCommandFlasher(*f)) {
+      return commandFlasherRunner(*f);
+    }
     const auto *k = flasherKind(f->kind);
     return k ? k->runner : f->kind;
   }
   return "";
 }
+
+namespace {
+
+// Runs a `commandFlasher` entry: finds its program, fills in its command
+// line and runs it. Everything about the tool comes from the entry.
+bool runCommandFlasher(const ResolvedHardware &hw, const Flasher &flasher,
+                       const std::string &cpu, const BoardBuildOptions &opts,
+                       const std::filesystem::path &elfPath,
+                       const std::filesystem::path &hexPath,
+                       const std::string &strideRoot, std::ostream &out,
+                       std::ostream &err) {
+  const std::string program = flasher.string("program");
+  if (program.empty()) {
+    err << "stride: error: flasher '" << flasher.name << "' of '" << hw.name()
+        << "' has no `program`\n";
+    return false;
+  }
+  const std::string exe =
+      findRunnerTool(program, flasher.string("tool"), strideRoot);
+  if (exe.empty()) {
+    err << "stride: error: " << program << " not found in PATH";
+    if (!flasher.string("tool").empty()) {
+      err << " or ToolManager (" << flasher.string("tool") << ")";
+    }
+    const std::string minVersion = flasher.string("minVersion");
+    if (!minVersion.empty()) {
+      err << "; install version " << minVersion << " or later";
+    }
+    err << "\n";
+    return false;
+  }
+
+  FlashInputs inputs;
+  inputs.elf = elfPath;
+  inputs.hex = hexPath;
+  inputs.bin = std::filesystem::path(elfPath).replace_extension(".bin");
+  inputs.uf2 = std::filesystem::path(elfPath).replace_extension(".uf2");
+  inputs.cpu = cpu;
+  inputs.board = hw.name();
+  if (commandFlasherNeedsPort(flasher)) {
+    inputs.port = opts.serialPort;
+    if (inputs.port.empty()) {
+      std::string portErr;
+      inputs.port = detectBoardSerialPort(hw, portErr);
+      if (inputs.port.empty()) {
+        err << "stride: error: " << portErr << "\n";
+        return false;
+      }
+      out << "Detected " << hw.name() << " on " << inputs.port << "\n";
+    }
+  }
+
+  std::vector<std::string> args;
+  std::string expandErr;
+  if (!expandCommandFlasherArguments(flasher, inputs, args, expandErr)) {
+    err << "stride: error: " << expandErr << "\n";
+    return false;
+  }
+  if (runRunnerSubprocess(exe, args, opts.verbose, out) != 0) {
+    err << "stride: error: " << program << " failed\n";
+    const std::string prepare = flasher.string("prepare");
+    if (!prepare.empty()) {
+      err << "hint: " << prepare << "\n";
+    }
+    return false;
+  }
+  out << "Flashed " << hw.name() << " via " << flasher.name << "\n";
+  return true;
+}
+
+} // namespace
 
 bool uploadFirmwareWithRunner(const ResolvedHardware &hw,
                               const std::string &cpu,
@@ -782,9 +861,14 @@ bool uploadFirmwareWithRunner(const ResolvedHardware &hw,
     return true;
   }
 
+  if (auto command = findCommandFlasher(hw, method)) {
+    return runCommandFlasher(hw, *command, cpu, opts, elfPath, hexPath,
+                             strideRoot, out, err);
+  }
+
   err << "stride: error: unsupported upload method '" << method
       << "' (supported: avrdude, arduino-cli, openocd, probe-rs, picotool, "
-         "none)\n";
+         "none, or the name of one of the board's commandFlasher entries)\n";
   return false;
 }
 

@@ -17,6 +17,7 @@ add_executable(stridelang_tests
     main.cpp
     stridec_test.cpp
     cli_test.cpp
+    command_flasher_test.cpp
     cross_compile_test.cpp
 )
 

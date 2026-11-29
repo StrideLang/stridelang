@@ -14,6 +14,7 @@
 #include "stride/utils/cachemanager.h"
 
 #ifdef STRIDEC_EMBEDDED_RUNTIME
+#include "stridec/command_flasher.hpp"
 #include "stridec/embedded_runtime.hpp"
 #include "stridec/stm32_board.hpp"
 #endif
@@ -1208,8 +1209,9 @@ bool buildAndUploadPicoFirmware(const BoardBuildOptions &opts,
   const bool useProbeRs = (methodLower == "probe-rs");
   const bool useSwd = methodLower == "openocd";
   const bool useAuto = (methodLower == "auto");
+  const bool useCommand = findCommandFlasher(hw, methodLower).has_value();
   std::string picotoolExe = findPicoBundleTool("picotool", "Picotool", "picotool");
-  if (opts.upload && !useSwd && !useProbeRs) {
+  if (opts.upload && !useSwd && !useProbeRs && !useCommand) {
     picotoolExe = findPicoBundleTool("picotool", "Picotool", "picotool");
     if (picotoolExe.empty() && !useAuto) {
       err << "stride: error: picotool not found in PATH or ToolManager (or pass --probe for SWD)\n";
@@ -1323,7 +1325,7 @@ bool buildAndUploadPicoFirmware(const BoardBuildOptions &opts,
   out << "Built firmware: " << uf2Path.string() << "\n";
 
   if (opts.upload) {
-    if (useProbeRs) {
+    if (useProbeRs || useCommand) {
       return uploadFirmwareWithRunner(hw, hw.stringProperty("cpu"), opts,
                                       elfPath, elfPath, out, err);
     }
