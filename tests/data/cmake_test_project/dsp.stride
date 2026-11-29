@@ -29,7 +29,7 @@ module LowPassFilter {
         signal RawIn        { type: Real domain: OutputPort.domain }
         signal FilteredOut  { type: Real domain: OutputPort.domain }
         signal Alpha        { type: Real domain: OutputPort.domain }
-        signal PrevFiltered { default: 0.0 type: Real reset: Reset domain: OutputPort.domain }
+        signal PrevFiltered { default: 0.0 type: Real domain: OutputPort.domain }
     ]
     streams: [
         (Alpha * RawIn) + ((1.0 - Alpha) * PrevFiltered) >> PrevFiltered;

@@ -131,8 +131,9 @@ package BlinkRig
 import Gpio            # Gpio::PinInput, Gpio::PullUp, ...
 import ArduinoUno      # ArduinoUno::D2, ArduinoUno::LED, ...
 
+# No platform: the platforms that list its chip in supportedDevices run it.
 hardwareBoard BlinkRig {
-    overlays: ArduinoUno               # platform is inherited
+    overlays: ArduinoUno
 }
 
 gpioPin Button { pin: ArduinoUno::D2  mode: Gpio::PinInput  pull: Gpio::PullUp activeLow: on }
@@ -159,8 +160,9 @@ Pressed >> DigitalIO::DigitalOut(pin: BlinkRig::Relay);
 ### 6.1 Files and names
 
 * Every file imports what it uses and every imported name carries its package: `Gpio::PullUp`, `ArduinoUno::D2`, `BlinkRig::Status`, `DigitalIO::Led`. Hardware files declare their package (`package ArduinoUno`).
-* While a `use <Platform>` system is active, imports are also looked up in `platforms/<Platform>/boards`, `platforms/<Platform>/devices` and `cores`, after the program's own directory.
+* While a `use <Platform>` system is active, imports are also looked up in every `hardware/<family>/boards`, `devices` and `cores` folder, after the program's own directory. Hardware belongs to no platform, so its names are unique across families; a name two families declare is an error that names both files.
 * `use ... on BlinkRig` selects the build target. `BlinkRig` is found next to the program first, so a project can describe its own board (or, for an FPGA soft core, its own device) on top of a stock one.
+* Boards and devices don't say which platform runs them. A platform lists the chips it runs in its `Platform.stride` (`supportedDevices`), and a board runs on the platforms that list a chip it is built on. `use AVR version 1.0 on BlinkRigSTM32F4Discovery` is an error: `platform 'AVR' does not support 'BlinkRigSTM32F4Discovery' (device 'STM32F407VG'); platforms that do: STM32F4`.
 
 ### 6.2 Three layers
 
@@ -207,6 +209,7 @@ Portable programs using standard domain aliases (`PlatformLoopDomain`, `Platform
    ```powershell
    stride build PortableBlink.stride --system=Pico --boardOverride=PicoBlinkRig
    ```
+   In a file with no `use`, `--system` may be left out: the platform is the one whose `supportedDevices` lists the board's chip. When several platforms list it, `--system` picks one.
 2. **Conditional `use` / `import` with `@with`**: When different platforms need different hardware rig imports or conditional code, gate `use` and `import` with `@with(...)` and select the variant via `-D`:
    ```stride
    feature Target { variants: [AVR, Pico] default: AVR }

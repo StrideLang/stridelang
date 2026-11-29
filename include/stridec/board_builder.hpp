@@ -38,6 +38,8 @@ struct BoardBuildOptions {
   bool noPrompt = false;
   bool verbose = false;
   bool strict = false;
+  // Run CodeValidator after resolving; --no-validate turns it off
+  bool validate = true;
   int optimizationLevel = 2;
 };
 

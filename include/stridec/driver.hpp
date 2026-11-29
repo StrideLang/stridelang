@@ -58,6 +58,8 @@ struct StridecOptions {
   bool reportConversions = false;
   // A String write that can be cut off is an error
   bool strict = false;
+  // Run CodeValidator after resolving; --no-validate turns it off
+  bool validate = true;
   bool debugInfo = false;
   std::string debugInfoLevel = "none";
   int optimizationLevel = -1;

@@ -81,7 +81,9 @@ void printHelp(std::ostream &os, const char *progName) {
      << "  --emit-header=<file>, --header-out=<file>\n"
      << "                                       Output C interface header file (.h)\n"
      << "  --domain=<name>, -domain <name>      Specific domain to generate header for\n"
-     << "  --strict                             Make a String write that can be cut off an error\n\n"
+     << "  --strict                             Make a String write that can be cut off an error\n"
+     << "  --no-validate                        Skip the program checks run after resolving\n"
+     << "                                       (domain resources, rates, sizes, properties)\n\n"
      << "Arduino Pre-built Library Options:\n"
      << "  --emit-arduino-lib=<dir>, --arduino-lib=<dir>\n"
      << "                                       Output an Arduino-compatible precompiled library bundle\n"
@@ -154,6 +156,9 @@ bool parseCommandLine(const std::vector<std::string> &args, StridecOptions &opts
       return false;
     } else if (arg == "--strict") {
       opts.strict = true;
+      continue;
+    } else if (arg == "--no-validate") {
+      opts.validate = false;
       continue;
     } else if (parseOptionWithVal(arg, i, args, "--boardOverride", opts.boardName)) {
       continue;
@@ -420,6 +425,8 @@ bool emitArduinoLibrary(const StridecOptions &opts, std::ostream &out,
   }
   {
     strd::StrideEnvironment headerEnv(opts.strideRoot);
+    // Once is enough: the archives below compile the same sources
+    headerEnv.setValidate(opts.validate);
     for (const auto &inc : opts.includeDirs) {
       headerEnv.addIncludePath(inc);
     }
@@ -668,6 +675,7 @@ int runStridec(const std::vector<std::string> &args, std::ostream &out,
     env.setOptimizationLevel(opts.optimizationLevel);
   }
   env.setStrict(opts.strict);
+  env.setValidate(opts.validate);
 
   if (opts.verbose) {
     out << "Compiling " << opts.inputFiles.size() << " Stride file(s):\n";

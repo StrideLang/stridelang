@@ -8,6 +8,7 @@
 #include "stridec/driver.hpp"
 #include "stridec/board_builder.hpp"
 #include "stridec/stm32_board.hpp"
+#include "stride/stridegen/coderesolver.hpp"
 #include "stride/stridegen/hardwareresolver.hpp"
 #include "stride/stridejit/strideenvironment.hpp"
 #include "stride/utils/astfunctions.h"
@@ -144,6 +145,7 @@ TEST_F(StridecDriverTest, BoardBuildHelpListsPortOnlyForFlash) {
   EXPECT_NE(out.str().find("stride flash"), std::string::npos);
   EXPECT_NE(out.str().find("--port"), std::string::npos);
   EXPECT_NE(out.str().find("--strict"), std::string::npos);
+  EXPECT_NE(out.str().find("--no-validate"), std::string::npos);
   out.str("");
   EXPECT_EQ(strd::runBoardBuild({"--help"}, "", false, out, err), 0);
   EXPECT_NE(out.str().find("stride build"), std::string::npos);
@@ -268,6 +270,35 @@ TEST_F(StridecDriverTest, EndToEndDriverExecution) {
   EXPECT_GT(std::filesystem::file_size(objPath), 0);
   EXPECT_TRUE(std::filesystem::exists(headerPath));
   EXPECT_GT(std::filesystem::file_size(headerPath), 0);
+
+  std::filesystem::remove_all(tempDir);
+}
+
+// stride compile runs the CodeValidator after resolving: a reset trigger
+// that doesn't exist (which code generation would silently drop) is an
+// error, unless --no-validate is passed.
+TEST_F(StridecDriverTest, ValidatesProgramUnlessNoValidate) {
+  std::filesystem::path tempDir =
+      std::filesystem::temp_directory_path() / "stridec_validate_test";
+  std::filesystem::create_directories(tempDir);
+  std::string inputFile = (tempDir / "dangling_reset.stride").string();
+  {
+    std::ofstream program(inputFile);
+    program << "signal Count { default: 0 type: Int reset: Missing }\n\n"
+            << "Count + 1 >> Count;\n";
+  }
+  std::string objPath = (tempDir / "out.o").string();
+
+  EXPECT_EQ(strd::runStridec({"-c", inputFile, "-o", objPath}, out, err), 1);
+  EXPECT_FALSE(std::filesystem::exists(objPath));
+
+  out.str("");
+  err.str("");
+  EXPECT_EQ(strd::runStridec({"-c", inputFile, "-o", objPath, "--no-validate"},
+                             out, err),
+            0)
+      << err.str();
+  EXPECT_TRUE(std::filesystem::exists(objPath));
 
   std::filesystem::remove_all(tempDir);
 }
@@ -1067,6 +1098,71 @@ TEST_F(StridecDriverTest, STM32F4DiscoveryTargetAndCompile) {
       << err.str();
   EXPECT_TRUE(std::filesystem::exists(objFile));
   EXPECT_GT(std::filesystem::file_size(objFile), 0u);
+
+  std::filesystem::remove_all(tempDir, ec);
+}
+
+// A board names no platform. Its platform is the one whose supportedDevices
+// lists its device: --boardOverride without `use` finds it, and `use` of a
+// platform that can't run the chip is an error.
+TEST_F(StridecDriverTest, BoardPlatformComesFromSupportedDevices) {
+  std::string strideRoot = strd::ASTFunctions::getDefaultStrideRoot();
+  std::error_code ec;
+  std::filesystem::path tempDir =
+      std::filesystem::temp_directory_path(ec) / "stride_board_platform_test";
+  std::filesystem::remove_all(tempDir, ec);
+  std::filesystem::create_directories(tempDir, ec);
+  {
+    std::ofstream f(tempDir / "F4Rig.stride");
+    f << "package F4Rig\n"
+      << "import Gpio\n"
+      << "import STM32F4Discovery\n"
+      << "hardwareBoard F4Rig { overlays: STM32F4Discovery }\n"
+      << "gpioPin Status { pin: STM32F4Discovery::LED mode: Gpio::PinOutput initial: off }\n";
+  }
+  auto writeProgram = [&](const std::string &name, const std::string &use) {
+    std::ofstream f(tempDir / name);
+    f << use << "import DigitalIO\n"
+      << "import F4Rig\n"
+      << "switch Blink { default: off domain: PlatformLoopDomain }\n"
+      << "Blink >> Not() >> Blink;\n"
+      << "Blink >> DigitalIO::Led(pin: F4Rig::Status);\n"
+      << "0.5 >> Sleep(domain: PlatformLoopDomain);\n";
+    return (tempDir / name).string();
+  };
+
+  std::string errMsg;
+  strd::BoardSpec spec;
+  ASSERT_TRUE(strd::inspectProgramBoard(writeProgram("no_use.stride", ""),
+                                        strideRoot, "F4Rig", spec, errMsg))
+      << errMsg;
+  EXPECT_EQ(spec.platformName, "STM32F4");
+  EXPECT_EQ(spec.boardName, "F4Rig");
+
+  const std::string wrong =
+      writeProgram("wrong_use.stride", "use AVR version 1.0 on F4Rig\n");
+  out.str("");
+  err.str("");
+  EXPECT_NE(strd::runStridec({"-c", wrong, "-o", (tempDir / "w.o").string(),
+                              "--strideroot=" + strideRoot},
+                             out, err),
+            0);
+  // stridec prints resolver errors through the logger, so read them from the
+  // resolver.
+  auto tree = strd::AST::parseFile(wrong.c_str(), nullptr);
+  ASSERT_NE(tree, nullptr);
+  strd::CodeResolver resolver(tree, strideRoot);
+  resolver.process();
+  std::string mismatch;
+  for (const auto &error : resolver.getErrors()) {
+    if (error.type == strd::LangError::InvalidHardware) {
+      mismatch += error.getErrorText() + "\n";
+    }
+  }
+  EXPECT_NE(mismatch.find("platform 'AVR' does not support 'F4Rig' "
+                          "(device 'STM32F407VG'); platforms that do: STM32F4"),
+            std::string::npos)
+      << mismatch;
 
   std::filesystem::remove_all(tempDir, ec);
 }

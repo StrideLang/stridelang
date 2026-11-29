@@ -253,7 +253,7 @@ bool resolvePin(const ResolvedHardware &hw, const std::string &role,
     error = hw.name() + ": console." + role + " is on port " +
             boardPin->port +
             ", which needs a base address (gpioPort " + boardPin->port +
-            " @ 0x...) and an enable: { register: bit: }";
+            " @ 0x...) and a clockGate: { register: bit: }";
     return false;
   }
   pin.portBase = *port->base;

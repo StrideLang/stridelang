@@ -321,22 +321,37 @@ bool inspectProgramBoard(const BoardBuildOptions &opts, BoardSpec &outSpec,
       std::string plat = opts.systemOverride;
       std::string board = opts.boardOverride;
       if (plat.empty() && !board.empty()) {
+        // A board doesn't name its platform: the platform is the one that
+        // lists the board's device in supportedDevices.
         HardwareResolver resolver(effectiveRoot);
-        std::error_code platEc;
-        const std::filesystem::path platRoot =
-            std::filesystem::path(effectiveRoot) / "platforms";
-        if (std::filesystem::is_directory(platRoot, platEc)) {
-          for (const auto &entry :
-               std::filesystem::directory_iterator(platRoot, platEc)) {
-            if (!entry.is_directory(platEc)) {
-              continue;
-            }
-            const std::string candidate = entry.path().filename().string();
-            if (resolver.resolve(candidate, board)) {
-              plat = candidate;
-              break;
-            }
+        std::error_code dirEc;
+        const auto programDir =
+            std::filesystem::absolute(opts.inputFile, dirEc).parent_path();
+        if (!dirEc) {
+          resolver.addSearchDirectory(programDir.generic_string());
+        }
+        std::string hwErr;
+        auto hw = resolver.resolve("", board, &hwErr);
+        if (!hw) {
+          errorMsg = hwErr;
+          return false;
+        }
+        const auto platforms = resolver.platformsSupporting(*hw);
+        if (platforms.size() == 1) {
+          plat = platforms.front();
+        } else if (platforms.empty()) {
+          errorMsg = "no platform supports '" + board +
+                     "': no Platform.stride lists its device in "
+                     "supportedDevices (pick one with --system)";
+          return false;
+        } else {
+          std::string list;
+          for (const auto &platform : platforms) {
+            list += (list.empty() ? "" : ", ") + platform;
           }
+          errorMsg = "more than one platform supports '" + board + "' (" +
+                     list + "); pick one with --system";
+          return false;
         }
       }
       if (board.empty() && !plat.empty()) {
@@ -1042,8 +1057,8 @@ bool flashWithOpenOcd(const ResolvedHardware &hw,
   if (runSubprocess(openocdExe, args, opts.verbose, out) != 0) {
     err << "stride: error: OpenOCD SWD flash failed (check probe connection and target)\n";
 #ifdef _WIN32
-    const std::string plat = toLower(hw.stringProperty("platform"));
-    if ((plat.rfind("stm32", 0) == 0 || plat == "st") &&
+    const std::string device = toLower(hw.layerName(HardwareKind::Device));
+    if (device.rfind("stm32", 0) == 0 &&
         toLower(ifaceCfg).find("stlink") != std::string::npos) {
       err << "hint: on Windows, OpenOCD requires a WinUSB driver for 'ST-Link Debug' (Interface 0).\n"
           << "      Install STM32CubeCLT / STSW-LINK009 (or the STM32 VS Code Extension),\n"
@@ -1875,6 +1890,7 @@ bool buildBoardFirmware(const BoardBuildOptions &opts, std::ostream &out,
     env.setOptimizationLevel(opts.optimizationLevel >= 0 ? opts.optimizationLevel : 2);
     env.setTarget(triple, cpu, "");
     env.setStrict(opts.strict);
+    env.setValidate(opts.validate);
     env.setCacheLine(static_cast<unsigned>(
         std::max<int64_t>(hw->intProperty("cacheLine").value_or(0), 0)));
     if (!opts.systemOverride.empty()) {
@@ -2082,7 +2098,9 @@ void printBoardBuildHelp(std::ostream &os, bool upload) {
      << "  -O0, -O1, -O2, -O3, -Os, -Oz\n"
      << "                           Optimization level (default: 2)\n"
      << "  --strict                 Make a String write that can be cut off an error\n"
-     << "  -I <dir>                 Add include search path\n"
+     << "  --no-validate            Skip the program checks run after resolving\n"
+     << "                           (domain resources, rates, sizes, properties)\n"
+     << "  -I <dir>                Add include search path\n"
      << "  -D <name>, --feature=<name>, --features=<list>\n"
      << "                           Enable feature(s) or variant(s)\n"
      << "  --no-feature=<name>      Disable feature or variant\n"
@@ -2163,6 +2181,8 @@ int runBoardBuild(const std::vector<std::string> &args,
       return 1;
     } else if (arg == "--strict") {
       opts.strict = true;
+    } else if (arg == "--no-validate") {
+      opts.validate = false;
     } else if (arg == "--no-default-features") {
       opts.noDefaultFeatures = true;
     } else if (arg == "-v" || arg == "--verbose") {

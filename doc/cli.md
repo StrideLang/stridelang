@@ -55,6 +55,7 @@ The board is looked up next to the program first, so a project can keep its wiri
 | `--upload-method=<picotool\|swd\|auto>` | `stride flash` only. Select upload method (`picotool` USB, `swd` OpenOCD, or `auto`). |
 | `--no-prompt` | Disable interactive prompts (e.g. BOOTSEL preparation or OpenOCD download confirmation). |
 | `--strict` | Make a String write that can be cut off an error. |
+| `--no-validate` | Skip the program checks run after resolving (see [Program checks](#program-checks)). |
 | `--build-dir=<dir>`, `--build-dir <dir>` | Directory for intermediate artifacts (`<stem>.o`, `stride_board.h`, runtime `.o`). Defaults to `<outDir>/<stem>_build`. |
 | `-O0`, `-O1`, `-O2`, `-O3`, `-Os`, `-Oz` | Optimization level passed to LLVM (`-Os` / `-Oz` map to level `2`; default: `2`). |
 | `-I <dir>`, `-I<dir>` | Add directory to `.stride` include search path. |
@@ -107,6 +108,20 @@ Any `--flag=<val>` option that takes a value also accepts `--flag <val>`.
 | `-fvectorize`, `-fno-vectorize` | Enable or disable loop vectorization flags. |
 | `-funroll-loops`, `-fno-unroll-loops` | Enable or disable loop unrolling flags. |
 | `-Wconversion`, `--report-conversions` | Emit compiler warnings (`file:line:col: warning: ... [-Wconversion]`) for potentially lossy numeric conversions. |
+| `--strict` | Make a String write that can be cut off an error. |
+| `--no-validate` | Skip the program checks run after resolving (see [Program checks](#program-checks)). |
+
+### Program checks
+
+After resolving the program, `stride compile`, `stride build` and `stride flash` check it with the `CodeValidator`, and stop on what it finds. The checks cover:
+
+- names that aren't declared, such as a `reset:` trigger that doesn't exist;
+- properties a type doesn't have, and values of the wrong type;
+- array, bundle and loop iterator sizes;
+- reads across domains that share no parent domain or connection;
+- resources a call needs that its domain doesn't provide, such as `PrintLn` in a domain without the serial port.
+
+The code generator compiles past some of these, for example by dropping a reset it can't find, so a program can build and still not do what it says. Only problems in the program's own files are reported; the library and frameworks in `STRIDEROOT` are checked by their own tests. Hardware files (a file that declares a `hardwareBoard`, `device` or `core`) are checked against the hardware schema instead. `--no-validate` skips these checks.
 
 `stridec` rejects `--flash`, `--upload`, `--port` and `-P` with an error that points to `stride flash`.
 
