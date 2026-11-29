@@ -1185,6 +1185,9 @@ TEST_F(StridecDriverTest, Stm32BoardClocksAndConsoleFromData) {
   board("HalfAhbClock", "clocks: { ahbDivider: 2 } clock: 84000000");
   board("CrystalF4", "clocks: { source: \"hse\" pllM: 8 }");
   board("NoSuchUart", "console: { peripheral: USART9 }");
+  std::ofstream(dir / "FastG0.stride")
+      << "import NucleoG0B1RE\nhardwareBoard FastG0 { overlays: NucleoG0B1RE "
+         "clocks: { pllN: 10 } }\n";
 
   strd::HardwareResolver resolver(strideRoot);
   resolver.addSearchDirectory(dir.generic_string());
@@ -1251,6 +1254,56 @@ TEST_F(StridecDriverTest, Stm32BoardClocksAndConsoleFromData) {
   strd::Stm32Board s;
   ASSERT_TRUE(strd::resolveStm32Board(*saturn, s, error)) << error;
   EXPECT_FALSE(s.console.present);
+  EXPECT_EQ(f4.clock.rcc, strd::Stm32Rcc::F4);
+  EXPECT_EQ(f4.clock.rccBase, 0x40023800);
+  EXPECT_EQ(f4.clock.powerEnableRegister, 0x40023840);
+  EXPECT_NE(header.find("#define STRIDE_RCC_F4 1"), std::string::npos);
+
+  // The G0 RCC: 64 MHz from HSI16 through the PLL's R output, one APB bus,
+  // the console USART2 (stm32.usart.v3) on it.
+  auto g0hw = resolver.resolve("STM32G0", "NucleoG0B1RE", &error);
+  ASSERT_TRUE(g0hw.has_value()) << error;
+  strd::Stm32Board g0;
+  ASSERT_TRUE(strd::resolveStm32Board(*g0hw, g0, error)) << error;
+  EXPECT_EQ(g0.cpu, "cortex-m0plus");
+  EXPECT_EQ(g0.fpu, "");
+  EXPECT_EQ(g0.flashBytes, 524288);
+  EXPECT_EQ(g0.ramBytes, 147456);
+  EXPECT_EQ(g0.clock.rcc, strd::Stm32Rcc::G0);
+  EXPECT_EQ(g0.clock.rccBase, 0x40021000);
+  EXPECT_EQ(g0.clock.flashBase, 0x40022000);
+  EXPECT_TRUE(g0.clock.singleApb);
+  EXPECT_EQ(g0.clock.vcoInHz, 16000000);
+  EXPECT_EQ(g0.clock.vcoOutHz, 128000000);
+  EXPECT_EQ(g0.clock.pllR, 2);
+  EXPECT_EQ(g0.clock.hclkHz, 64000000);
+  EXPECT_EQ(g0.clock.pclk1Hz, 64000000);
+  EXPECT_EQ(g0.clock.flashLatency, 2);
+  EXPECT_EQ(g0.clock.voltageScale, 0);
+  EXPECT_FALSE(g0.clock.overDrive);
+  ASSERT_TRUE(g0.console.present);
+  EXPECT_EQ(g0.console.base, 0x40004400);
+  EXPECT_FALSE(g0.console.usartV1);
+  EXPECT_EQ(g0.console.clockHz, 64000000);
+  EXPECT_EQ(g0.console.enableRegister, 0x4002103C);
+  EXPECT_EQ(g0.console.enableBit, 17);
+  EXPECT_EQ(g0.console.alternateFunction, 1);
+  EXPECT_EQ(g0.console.tx.portBase, 0x50000000);
+  EXPECT_EQ(g0.console.tx.enableRegister, 0x40021034);
+  EXPECT_EQ(g0.console.tx.bit, 2);
+  EXPECT_EQ(g0.console.rx.bit, 3);
+  const std::string g0header = strd::stm32BoardHeader(*g0hw, g0);
+  EXPECT_NE(g0header.find("#define STRIDE_RCC_G0 1"), std::string::npos);
+  EXPECT_NE(g0header.find("#define STRIDE_RCC_BASE 0x40021000UL"),
+            std::string::npos);
+  EXPECT_NE(g0header.find("#define STRIDE_PLL_R 2"), std::string::npos);
+  // With the ST-LINK snapped off there is no USB serial port.
+  auto bare = resolver.resolve("STM32G0", "NucleoG0B1RENoStLink", &error);
+  ASSERT_TRUE(bare.has_value()) << error;
+  strd::Stm32Board b;
+  ASSERT_TRUE(strd::resolveStm32Board(*bare, b, error)) << error;
+  EXPECT_FALSE(b.console.present);
+  EXPECT_EQ(b.clock.hclkHz, 64000000);
 
   // A crystal: 8 MHz / 8 * 336 / 2.
   strd::Stm32Board crystal;
@@ -1272,6 +1325,10 @@ TEST_F(StridecDriverTest, Stm32BoardClocksAndConsoleFromData) {
   EXPECT_NE(error.find("the APB1 clock is 84 MHz"), std::string::npos) << error;
   EXPECT_FALSE(resolve("HalfAhb", bad, error));
   EXPECT_NE(error.find("set clock: 84000000"), std::string::npos) << error;
+  auto fastG0 = resolver.resolve("STM32G0", "FastG0", &error);
+  ASSERT_TRUE(fastG0.has_value()) << error;
+  EXPECT_FALSE(strd::resolveStm32Board(*fastG0, bad, error));
+  EXPECT_NE(error.find("FastG0: SYSCLK is 80 MHz"), std::string::npos) << error;
   EXPECT_FALSE(resolve("NoSuchUart", bad, error));
   EXPECT_NE(error.find("USART9 is not in the device's peripherals"),
             std::string::npos)

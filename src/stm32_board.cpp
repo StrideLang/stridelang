@@ -97,8 +97,66 @@ private:
   std::string &m_error;
 };
 
+// The device's clock controller, flash interface and power controller, from
+// its peripherals. The clock controller's ip says which RCC design the
+// runtime drives.
+bool resolveControllers(const ResolvedHardware &hw, Stm32ClockPlan &plan,
+                        std::string &error) {
+  std::optional<Peripheral> rcc, flash, power;
+  for (const auto &p : hw.peripherals()) {
+    if (p.kind == "clockController" && !rcc) {
+      rcc = p;
+    } else if (p.kind == "flashInterface" && !flash) {
+      flash = p;
+    } else if (p.kind == "power" && !power) {
+      power = p;
+    }
+  }
+  if (!rcc || !rcc->base) {
+    error = hw.name() + " has no clock controller: its device must list one "
+                        "in peripherals (clockController RCC @ 0x... { ip: "
+                        "\"stm32.rcc.f4\" })";
+    return false;
+  }
+  if (rcc->ip == "stm32.rcc.f4") {
+    plan.rcc = Stm32Rcc::F4;
+  } else if (rcc->ip == "stm32.rcc.g0") {
+    plan.rcc = Stm32Rcc::G0;
+    plan.singleApb = true;
+  } else {
+    error = hw.name() + ": the STM32 runtime has no clock driver for " +
+            rcc->name + "'s ip \"" + rcc->ip +
+            "\" (it knows stm32.rcc.f4 and stm32.rcc.g0)";
+    return false;
+  }
+  plan.rccBase = *rcc->base;
+  if (!flash || !flash->base) {
+    error = hw.name() + " has no flash interface: its device must list one "
+                        "in peripherals (flashInterface FLASH @ 0x... { ip: })";
+    return false;
+  }
+  plan.flashBase = *flash->base;
+  if (power && power->base) {
+    plan.powerBase = *power->base;
+    plan.powerEnableRegister = power->enableRegister.value_or(0);
+    plan.powerEnableBit = power->enableBit;
+  }
+  if (plan.rcc == Stm32Rcc::F4 &&
+      (!plan.powerBase || !plan.powerEnableRegister)) {
+    error = hw.name() + ": stm32.rcc.f4 sets the voltage scale, so the "
+                        "device needs a power controller with an address and "
+                        "a clockGate (power PWR @ 0x... { clockGate: })";
+    return false;
+  }
+  return true;
+}
+
 bool resolveClock(const ResolvedHardware &hw, Stm32ClockPlan &plan,
                   std::string &error) {
+  if (!resolveControllers(hw, plan, error)) {
+    return false;
+  }
+  const bool g0 = plan.rcc == Stm32Rcc::G0;
   const ASTNode clocks = hw.property("clocks");
   if (!clocks) {
     error = hw.name() + " has no clocks: its device must say how the core "
@@ -139,39 +197,51 @@ bool resolveClock(const ResolvedHardware &hw, Stm32ClockPlan &plan,
 
   plan.pll = switchOf(field(clocks, "pll")).value_or(false);
   if (plan.pll) {
-    auto m = need("pllM"), n = need("pllN"), p = need("pllP"),
-         q = need("pllQ");
-    if (!m || !n || !p || !q) {
+    // SYSCLK comes from the P output on stm32.rcc.f4 (Q makes 48 MHz), from
+    // the R output on stm32.rcc.g0 (P and Q stay off).
+    const std::string outKey = g0 ? "pllR" : "pllP";
+    auto m = need("pllM"), n = need("pllN"), out = need(outKey);
+    if (!m || !n || !out) {
       return false;
     }
     plan.pllM = *m;
     plan.pllN = *n;
-    plan.pllP = *p;
-    plan.pllQ = *q;
+    if (g0) {
+      plan.pllR = *out;
+    } else {
+      auto q = need("pllQ");
+      if (!q) {
+        return false;
+      }
+      plan.pllP = *out;
+      plan.pllQ = *q;
+    }
     if (!limits.check("pllM", plan.pllM, "clocks.pllM") ||
         !limits.check("pllN", plan.pllN, "clocks.pllN") ||
-        !limits.check("pllP", plan.pllP, "clocks.pllP") ||
-        !limits.check("pllQ", plan.pllQ, "clocks.pllQ")) {
+        !limits.check(outKey, *out, "clocks." + outKey) ||
+        (!g0 && !limits.check("pllQ", plan.pllQ, "clocks.pllQ"))) {
       return false;
     }
-    if (plan.pllM <= 0 || plan.pllP <= 0 || plan.pllQ <= 0) {
+    if (plan.pllM <= 0 || *out <= 0 || (!g0 && plan.pllQ <= 0)) {
       error = hw.name() + ": PLL dividers must be positive";
       return false;
     }
     const int64_t vcoOut = plan.sourceHz * plan.pllN;
     if (plan.sourceHz % plan.pllM != 0 || vcoOut % plan.pllM != 0 ||
-        (vcoOut / plan.pllM) % plan.pllP != 0) {
+        (vcoOut / plan.pllM) % *out != 0) {
       error = hw.name() + ": " + hz(plan.sourceHz) + " / pllM " +
               std::to_string(plan.pllM) + " * pllN " +
-              std::to_string(plan.pllN) + " / pllP " +
-              std::to_string(plan.pllP) +
+              std::to_string(plan.pllN) + " / " + outKey + " " +
+              std::to_string(*out) +
               " is not a whole number of Hz; choose factors that divide evenly";
       return false;
     }
     plan.vcoInHz = plan.sourceHz / plan.pllM;
     plan.vcoOutHz = vcoOut / plan.pllM;
-    plan.sysclkHz = plan.vcoOutHz / plan.pllP;
-    plan.pllQHz = plan.vcoOutHz / plan.pllQ;
+    plan.sysclkHz = plan.vcoOutHz / *out;
+    if (!g0) {
+      plan.pllQHz = plan.vcoOutHz / plan.pllQ;
+    }
     if (!limits.check("vcoIn", plan.vcoInHz, "the PLL input") ||
         !limits.check("vcoOut", plan.vcoOutHz, "the PLL VCO")) {
       return false;
@@ -192,18 +262,30 @@ bool resolveClock(const ResolvedHardware &hw, Stm32ClockPlan &plan,
     return true;
   };
   if (!divider("ahbDivider", {1, 2, 4, 8, 16, 64, 128, 256, 512},
-               plan.ahbDivider) ||
-      !divider("apb1Divider", {1, 2, 4, 8, 16}, plan.apb1Divider) ||
-      !divider("apb2Divider", {1, 2, 4, 8, 16}, plan.apb2Divider)) {
+               plan.ahbDivider)) {
+    return false;
+  }
+  if (plan.singleApb) {
+    // One APB bus (PCLK), given as apbDivider and checked as clockLimits.apb.
+    if (!divider("apbDivider", {1, 2, 4, 8, 16}, plan.apb1Divider)) {
+      return false;
+    }
+    plan.apb2Divider = plan.apb1Divider;
+  } else if (!divider("apb1Divider", {1, 2, 4, 8, 16}, plan.apb1Divider) ||
+             !divider("apb2Divider", {1, 2, 4, 8, 16}, plan.apb2Divider)) {
     return false;
   }
   plan.hclkHz = plan.sysclkHz / plan.ahbDivider;
   plan.pclk1Hz = plan.hclkHz / plan.apb1Divider;
   plan.pclk2Hz = plan.hclkHz / plan.apb2Divider;
   if (!limits.check("sysclk", plan.sysclkHz, "SYSCLK") ||
-      !limits.check("ahb", plan.hclkHz, "the AHB clock (HCLK)") ||
-      !limits.check("apb1", plan.pclk1Hz, "the APB1 clock") ||
-      !limits.check("apb2", plan.pclk2Hz, "the APB2 clock")) {
+      !limits.check("ahb", plan.hclkHz, "the AHB clock (HCLK)")) {
+    return false;
+  }
+  if (plan.singleApb
+          ? !limits.check("apb", plan.pclk1Hz, "the APB clock")
+          : (!limits.check("apb1", plan.pclk1Hz, "the APB1 clock") ||
+             !limits.check("apb2", plan.pclk2Hz, "the APB2 clock"))) {
     return false;
   }
 
@@ -220,9 +302,13 @@ bool resolveClock(const ResolvedHardware &hw, Stm32ClockPlan &plan,
     }
   }
   plan.flashFlags = intOf(field(clocks, "flashFlags")).value_or(0);
-  plan.voltageScale = intOf(field(clocks, "voltageScale")).value_or(0);
-  if (auto above = limits.value("overDrive", "above")) {
-    plan.overDrive = plan.hclkHz > *above;
+  if (!g0) {
+    // stm32.rcc.g0's regulator starts in range 1, which covers the family's
+    // whole speed range, so it has no voltage scale or over-drive step.
+    plan.voltageScale = intOf(field(clocks, "voltageScale")).value_or(0);
+    if (auto above = limits.value("overDrive", "above")) {
+      plan.overDrive = plan.hclkHz > *above;
+    }
   }
 
   // `clock` is what the program is told the core runs at; it must be the
@@ -265,8 +351,8 @@ bool resolvePin(const ResolvedHardware &hw, const std::string &role,
 
 bool resolveConsole(const ResolvedHardware &hw, const Stm32ClockPlan &clock,
                     Stm32Console &console, std::string &error) {
-  if (!hw.property("console")) {
-    return true; // no console: Print goes nowhere
+  if (!hw.hasProperty("console")) {
+    return true; // no console (or a board's console: none): Print goes nowhere
   }
   console.present = true;
   console.peripheral = hw.recordString("console", "peripheral", "");
@@ -284,22 +370,27 @@ bool resolveConsole(const ResolvedHardware &hw, const Stm32ClockPlan &clock,
             " must be a uart with an address (@ 0x...) and an enable";
     return false;
   }
+  // v3 (G0/G4/L5/H7) is v2 with a FIFO and a prescaler, both off at reset,
+  // so the v2 driver runs it unchanged.
   if (usart->ip == "stm32.usart.v1") {
     console.usartV1 = true;
-  } else if (usart->ip != "stm32.usart.v2") {
+  } else if (usart->ip != "stm32.usart.v2" && usart->ip != "stm32.usart.v3") {
     error = hw.name() + ": the STM32 runtime has no console driver for " +
             console.peripheral + "'s ip \"" + usart->ip +
-            "\" (it knows stm32.usart.v1 and stm32.usart.v2)";
+            "\" (it knows stm32.usart.v1, v2 and v3)";
     return false;
   }
-  if (usart->bus == "apb1") {
+  if (clock.singleApb && usart->bus == "apb") {
     console.clockHz = clock.pclk1Hz;
-  } else if (usart->bus == "apb2") {
+  } else if (!clock.singleApb && usart->bus == "apb1") {
+    console.clockHz = clock.pclk1Hz;
+  } else if (!clock.singleApb && usart->bus == "apb2") {
     console.clockHz = clock.pclk2Hz;
   } else {
     error = hw.name() + ": " + console.peripheral + "'s bus is \"" +
-            usart->bus + "\"; the STM32 runtime clocks a uart from \"apb1\" "
-                         "or \"apb2\"";
+            usart->bus + "\"; the STM32 runtime clocks a uart from " +
+            (clock.singleApb ? "\"apb\" (the device has one APB bus)"
+                             : "\"apb1\" or \"apb2\"");
     return false;
   }
   console.base = *usart->base;
@@ -356,6 +447,14 @@ std::string stm32BoardHeader(const ResolvedHardware &hw,
   h << "/* Generated by stride build for " << hw.name()
     << " from its Stride hardware data. Do not edit. */\n"
     << "#ifndef STRIDE_BOARD_H\n#define STRIDE_BOARD_H\n\n"
+    << "/* Clock controller, flash interface and power controller */\n"
+    << "#define STRIDE_RCC_F4 " << (c.rcc == Stm32Rcc::F4 ? 1 : 0) << "\n"
+    << "#define STRIDE_RCC_G0 " << (c.rcc == Stm32Rcc::G0 ? 1 : 0) << "\n"
+    << "#define STRIDE_RCC_BASE " << hex(c.rccBase) << "\n"
+    << "#define STRIDE_FLASH_BASE " << hex(c.flashBase) << "\n"
+    << "#define STRIDE_PWR_BASE " << hex(c.powerBase) << "\n"
+    << "#define STRIDE_PWR_ENABLE_REG " << hex(c.powerEnableRegister) << "\n"
+    << "#define STRIDE_PWR_ENABLE_BIT " << c.powerEnableBit << "\n\n"
     << "/* Clocks */\n"
     << "#define STRIDE_SYSCLK_HZ " << c.sysclkHz << "UL\n"
     << "#define STRIDE_HCLK_HZ " << c.hclkHz << "UL\n"
@@ -368,6 +467,7 @@ std::string stm32BoardHeader(const ResolvedHardware &hw,
     << "#define STRIDE_PLL_N " << c.pllN << "\n"
     << "#define STRIDE_PLL_P " << c.pllP << "\n"
     << "#define STRIDE_PLL_Q " << c.pllQ << "\n"
+    << "#define STRIDE_PLL_R " << c.pllR << "\n"
     << "#define STRIDE_AHB_DIVIDER " << c.ahbDivider << "\n"
     << "#define STRIDE_APB1_DIVIDER " << c.apb1Divider << "\n"
     << "#define STRIDE_APB2_DIVIDER " << c.apb2Divider << "\n"
