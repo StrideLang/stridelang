@@ -8,12 +8,10 @@
 #include "stridec/driver.hpp"
 #include "stridec/board_builder.hpp"
 #include "stridec/stm32_board.hpp"
-#include "stride/stridegen/clocktree.hpp"
 #include "stride/stridegen/coderesolver.hpp"
 #include "stride/stridegen/hardwareresolver.hpp"
 #include "stride/stridejit/strideenvironment.hpp"
 #include "stride/utils/astfunctions.h"
-#include "stride/utils/astquery.h"
 
 namespace {
 
@@ -1181,15 +1179,18 @@ TEST_F(StridecDriverTest, Stm32BoardClocksAndConsoleFromData) {
         << "import STM32F4Discovery\nhardwareBoard " << name
         << " { overlays: STM32F4Discovery " << body << " }\n";
   };
-  board("FastF4", "clocks: { pllN: 400 }");
-  board("SlowApb", "clocks: { apb1Divider: 2 }");
-  board("HalfAhb", "clocks: { ahbDivider: 2 }");
-  board("HalfAhbClock", "clocks: { ahbDivider: 2 } clock: 84000000");
-  board("CrystalF4", "clocks: { source: \"hse\" pllM: 8 }");
+  board("FastF4", "clockSettings: [clockSetting MainPll { multiplier: 400 }]");
+  board("SlowApb", "clockSettings: [clockSetting Pclk1 { divide: 2 }]");
+  board("HalfAhb", "clockSettings: [clockSetting Hclk { divide: 2 }]");
+  board("HalfAhbClock",
+        "clockSettings: [clockSetting Hclk { divide: 2 }] clock: 84000000");
+  board("CrystalF4", "clockSettings: [clockSetting PllSource { select: Hse }, "
+                     "clockSetting MainPll { refDivider: 8 }]");
   board("NoSuchUart", "console: { peripheral: USART9 }");
+  board("SlowConsole", "clockSettings: [clockSetting Pclk1 { divide: 16 }]");
   std::ofstream(dir / "FastG0.stride")
       << "import NucleoG0B1RE\nhardwareBoard FastG0 { overlays: NucleoG0B1RE "
-         "clocks: { pllN: 10 } }\n";
+         "clockSettings: [clockSetting MainPll { multiplier: 10 }] }\n";
 
   strd::HardwareResolver resolver(strideRoot);
   resolver.addSearchDirectory(dir.generic_string());
@@ -1207,18 +1208,16 @@ TEST_F(StridecDriverTest, Stm32BoardClocksAndConsoleFromData) {
   EXPECT_EQ(f4.cpu, "cortex-m4");
   EXPECT_EQ(f4.fpu, "fpv4-sp-d16");
   EXPECT_EQ(f4.flashBytes, 1048576);
-  EXPECT_FALSE(f4.clock.hse);
-  EXPECT_EQ(f4.clock.vcoInHz, 1000000);
-  EXPECT_EQ(f4.clock.vcoOutHz, 336000000);
-  EXPECT_EQ(f4.clock.sysclkHz, 168000000);
-  EXPECT_EQ(f4.clock.pclk1Hz, 42000000);
-  EXPECT_EQ(f4.clock.pclk2Hz, 84000000);
-  EXPECT_EQ(f4.clock.pllQHz, 48000000);
-  EXPECT_EQ(f4.clock.flashLatency, 5);
-  EXPECT_FALSE(f4.clock.overDrive);
+  EXPECT_EQ(f4.clock.coreHz, 168000000);
+  EXPECT_EQ(f4.clock.tree.coreClock, "Hclk");
+  EXPECT_EQ(f4.clock.tree.hz("Pclk1"), 42000000);
+  EXPECT_EQ(f4.clock.tree.hz("Pclk2"), 84000000);
+  EXPECT_EQ(f4.clock.tree.hz("PllQ"), 48000000);
+  EXPECT_EQ(f4.clock.start.operations.size(), 13u);
   ASSERT_TRUE(f4.console.present);
   EXPECT_EQ(f4.console.base, 0x40004400);
   EXPECT_TRUE(f4.console.usartV1);
+  EXPECT_EQ(f4.console.clock, "Pclk1");
   EXPECT_EQ(f4.console.clockHz, 42000000);
   EXPECT_EQ(f4.console.alternateFunction, 7);
   EXPECT_EQ(f4.console.tx.portBase, 0x40020000);
@@ -1227,9 +1226,25 @@ TEST_F(StridecDriverTest, Stm32BoardClocksAndConsoleFromData) {
   auto f4hw = resolver.resolve("STM32F4", "STM32F4Discovery", &error);
   ASSERT_TRUE(f4hw.has_value());
   const std::string header = strd::stm32BoardHeader(*f4hw, f4);
-  EXPECT_NE(header.find("#define STRIDE_HCLK_HZ 168000000UL"), std::string::npos);
-  EXPECT_NE(header.find("#define STRIDE_FLASH_LATENCY 5"), std::string::npos);
-  EXPECT_NE(header.find("#define STRIDE_CONSOLE_BASE 0x40004400UL"), std::string::npos);
+  EXPECT_NE(header.find("#define STRIDE_CORE_CLOCK_HZ 168000000UL"),
+            std::string::npos);
+  EXPECT_NE(header.find(" *   Pclk1 42 MHz\n"), std::string::npos);
+  // The steps the runtime runs: the PLL's factors, then 5 wait states.
+  EXPECT_NE(header.find("STRIDE_CLOCK_MODIFY(0x40023804UL, 0x0F437FFFUL, "
+                        "0x07005410UL) /* MainPll, PllSource Hsi, PllP, PllQ */"),
+            std::string::npos)
+      << header;
+  EXPECT_NE(header.find("STRIDE_CLOCK_WAIT(0x40023C00UL, 0x0000000FUL, "
+                        "0x00000005UL)"),
+            std::string::npos);
+  // The last step has no line continuation after it.
+  const auto steps = header.find("#define STRIDE_CLOCK_STEPS");
+  const auto stepsEnd = header.find("\n\n", steps);
+  ASSERT_NE(stepsEnd, std::string::npos);
+  EXPECT_NE(header[stepsEnd - 1], '\\');
+  EXPECT_EQ(header.find("STRIDE_RCC"), std::string::npos);
+  EXPECT_NE(header.find("#define STRIDE_CONSOLE_BASE 0x40004400UL"),
+            std::string::npos);
   EXPECT_NE(header.find("#define STRIDE_CONSOLE_USART_V1 1"), std::string::npos);
 
   // The F7 family needs over-drive at 216 MHz; the F746G-DISCO console is
@@ -1238,12 +1253,13 @@ TEST_F(StridecDriverTest, Stm32BoardClocksAndConsoleFromData) {
   ASSERT_TRUE(f7hw.has_value()) << error;
   strd::Stm32Board f7;
   ASSERT_TRUE(strd::resolveStm32Board(*f7hw, f7, error)) << error;
-  EXPECT_EQ(f7.clock.hclkHz, 216000000);
-  EXPECT_EQ(f7.clock.flashLatency, 7);
-  EXPECT_TRUE(f7.clock.overDrive);
+  EXPECT_EQ(f7.clock.coreHz, 216000000);
   EXPECT_EQ(f7.fpu, "fpv5-sp-d16");
   EXPECT_FALSE(f7.console.usartV1);
+  EXPECT_EQ(f7.console.clock, "Pclk2");
   EXPECT_EQ(f7.console.clockHz, 108000000);
+  const std::string f7header = strd::stm32BoardHeader(*f7hw, f7);
+  EXPECT_NE(f7header.find("/* PWR: over-drive on (ODEN) */"), std::string::npos);
   auto nucleo = resolver.resolve("STM32F7", "NucleoF767ZI", &error);
   ASSERT_TRUE(nucleo.has_value()) << error;
   strd::Stm32Board n;
@@ -1256,13 +1272,9 @@ TEST_F(StridecDriverTest, Stm32BoardClocksAndConsoleFromData) {
   strd::Stm32Board s;
   ASSERT_TRUE(strd::resolveStm32Board(*saturn, s, error)) << error;
   EXPECT_FALSE(s.console.present);
-  EXPECT_EQ(f4.clock.rcc, strd::Stm32Rcc::F4);
-  EXPECT_EQ(f4.clock.rccBase, 0x40023800);
-  EXPECT_EQ(f4.clock.powerEnableRegister, 0x40023840);
-  EXPECT_NE(header.find("#define STRIDE_RCC_F4 1"), std::string::npos);
 
-  // The G0 RCC: 64 MHz from HSI16 through the PLL's R output, one APB bus,
-  // the console USART2 (stm32.usart.v3) on it.
+  // The G0: 64 MHz from HSI16 through the PLL's R output, one APB bus, the
+  // console USART2 (stm32.usart.v3) on it.
   auto g0hw = resolver.resolve("STM32G0", "NucleoG0B1RE", &error);
   ASSERT_TRUE(g0hw.has_value()) << error;
   strd::Stm32Board g0;
@@ -1271,21 +1283,12 @@ TEST_F(StridecDriverTest, Stm32BoardClocksAndConsoleFromData) {
   EXPECT_EQ(g0.fpu, "");
   EXPECT_EQ(g0.flashBytes, 524288);
   EXPECT_EQ(g0.ramBytes, 147456);
-  EXPECT_EQ(g0.clock.rcc, strd::Stm32Rcc::G0);
-  EXPECT_EQ(g0.clock.rccBase, 0x40021000);
-  EXPECT_EQ(g0.clock.flashBase, 0x40022000);
-  EXPECT_TRUE(g0.clock.singleApb);
-  EXPECT_EQ(g0.clock.vcoInHz, 16000000);
-  EXPECT_EQ(g0.clock.vcoOutHz, 128000000);
-  EXPECT_EQ(g0.clock.pllR, 2);
-  EXPECT_EQ(g0.clock.hclkHz, 64000000);
-  EXPECT_EQ(g0.clock.pclk1Hz, 64000000);
-  EXPECT_EQ(g0.clock.flashLatency, 2);
-  EXPECT_EQ(g0.clock.voltageScale, 0);
-  EXPECT_FALSE(g0.clock.overDrive);
+  EXPECT_EQ(g0.clock.coreHz, 64000000);
+  EXPECT_EQ(g0.clock.tree.hz("MainPll"), 128000000);
   ASSERT_TRUE(g0.console.present);
   EXPECT_EQ(g0.console.base, 0x40004400);
   EXPECT_FALSE(g0.console.usartV1);
+  EXPECT_EQ(g0.console.clock, "Pclk");
   EXPECT_EQ(g0.console.clockHz, 64000000);
   EXPECT_EQ(g0.console.enableRegister, 0x4002103C);
   EXPECT_EQ(g0.console.enableBit, 17);
@@ -1294,125 +1297,54 @@ TEST_F(StridecDriverTest, Stm32BoardClocksAndConsoleFromData) {
   EXPECT_EQ(g0.console.tx.enableRegister, 0x40021034);
   EXPECT_EQ(g0.console.tx.bit, 2);
   EXPECT_EQ(g0.console.rx.bit, 3);
-  const std::string g0header = strd::stm32BoardHeader(*g0hw, g0);
-  EXPECT_NE(g0header.find("#define STRIDE_RCC_G0 1"), std::string::npos);
-  EXPECT_NE(g0header.find("#define STRIDE_RCC_BASE 0x40021000UL"),
-            std::string::npos);
-  EXPECT_NE(g0header.find("#define STRIDE_PLL_R 2"), std::string::npos);
   // With the ST-LINK snapped off there is no USB serial port.
   auto bare = resolver.resolve("STM32G0", "NucleoG0B1RENoStLink", &error);
   ASSERT_TRUE(bare.has_value()) << error;
   strd::Stm32Board b;
   ASSERT_TRUE(strd::resolveStm32Board(*bare, b, error)) << error;
   EXPECT_FALSE(b.console.present);
-  EXPECT_EQ(b.clock.hclkHz, 64000000);
+  EXPECT_EQ(b.clock.coreHz, 64000000);
 
   // A crystal: 8 MHz / 8 * 336 / 2.
   strd::Stm32Board crystal;
   ASSERT_TRUE(resolve("CrystalF4", crystal, error)) << error;
-  EXPECT_TRUE(crystal.clock.hse);
-  EXPECT_EQ(crystal.clock.sourceHz, 8000000);
-  EXPECT_EQ(crystal.clock.hclkHz, 168000000);
+  EXPECT_EQ(crystal.clock.tree.node("PllSource")->selected, "Hse");
+  EXPECT_EQ(crystal.clock.coreHz, 168000000);
 
-  // A slower AHB is fine once `clock` says so.
+  // A slower AHB is fine once `clock` says so, and needs fewer wait states.
   strd::Stm32Board half;
   ASSERT_TRUE(resolve("HalfAhbClock", half, error)) << error;
-  EXPECT_EQ(half.clock.flashLatency, 2);
+  auto halfhw = resolver.resolve("STM32F4", "HalfAhbClock", &error);
+  ASSERT_TRUE(halfhw.has_value());
+  EXPECT_NE(strd::stm32BoardHeader(*halfhw, half)
+                .find("/* flash: 2 wait states for 84 MHz */"),
+            std::string::npos);
 
   // What the hardware can't do is an error naming the board and the limit.
   strd::Stm32Board bad;
   EXPECT_FALSE(resolve("FastF4", bad, error));
-  EXPECT_NE(error.find("FastF4: SYSCLK is 200 MHz"), std::string::npos) << error;
+  EXPECT_NE(error.find("FastF4: Sysclk is 200 MHz, above its max of 168 MHz"),
+            std::string::npos)
+      << error;
   EXPECT_FALSE(resolve("SlowApb", bad, error));
-  EXPECT_NE(error.find("the APB1 clock is 84 MHz"), std::string::npos) << error;
+  EXPECT_NE(error.find("Pclk1 is 84 MHz, above its max of 42 MHz"),
+            std::string::npos)
+      << error;
   EXPECT_FALSE(resolve("HalfAhb", bad, error));
   EXPECT_NE(error.find("set clock: 84000000"), std::string::npos) << error;
   auto fastG0 = resolver.resolve("STM32G0", "FastG0", &error);
   ASSERT_TRUE(fastG0.has_value()) << error;
   EXPECT_FALSE(strd::resolveStm32Board(*fastG0, bad, error));
-  EXPECT_NE(error.find("FastG0: SYSCLK is 80 MHz"), std::string::npos) << error;
+  EXPECT_NE(error.find("FastG0: PllR is 80 MHz, above its max of 64 MHz"),
+            std::string::npos)
+      << error;
   EXPECT_FALSE(resolve("NoSuchUart", bad, error));
   EXPECT_NE(error.find("USART9 is not in the device's peripherals"),
             std::string::npos)
       << error;
-
-  std::filesystem::remove_all(dir, ec);
-}
-
-// The clock tree (clockTree, clockSettings) gives the same frequencies as
-// the clocks and clockLimits records the build still uses, for every stock
-// STM32 board and for boards that change both the same way.
-TEST_F(StridecDriverTest, Stm32ClockTreeMatchesClocks) {
-  std::string strideRoot = strd::ASTFunctions::getDefaultStrideRoot();
-  std::error_code ec;
-  std::filesystem::path dir =
-      std::filesystem::temp_directory_path(ec) / "stride_stm32_clocktree_test";
-  std::filesystem::remove_all(dir, ec);
-  std::filesystem::create_directories(dir, ec);
-  auto rig = [&](const std::string &name, const std::string &base,
-                 const std::string &body) {
-    std::ofstream(dir / (name + ".stride"))
-        << "import " << base << "\nhardwareBoard " << name
-        << " { overlays: " << base << " " << body << " }\n";
-  };
-  rig("CrystalF4", "STM32F4Discovery",
-      "clocks: { source: \"hse\" pllM: 8 } "
-      "clockSettings: [clockSetting PllSource { select: Hse }, "
-      "clockSetting MainPll { refDivider: 8 }]");
-  rig("HalfAhbClock", "STM32F4Discovery",
-      "clocks: { ahbDivider: 2 } clock: 84000000 "
-      "clockSettings: [clockSetting Hclk { divide: 2 }]");
-  rig("CrystalF7", "STM32F746GDiscovery",
-      "clocks: { source: \"hse\" pllM: 25 } "
-      "clockSettings: [clockSetting PllSource { select: Hse }, "
-      "clockSetting MainPll { refDivider: 25 }]");
-  rig("HsiF7", "NucleoF767ZI",
-      "clocks: { pll: off } clock: 16000000 "
-      "clockSettings: [clockSetting Sysclk { select: Hsi }]");
-  rig("CrystalG0", "NucleoG0B1RE",
-      "clocks: { source: \"hse\" hseBypass: on pllN: 16 } "
-      "clockSettings: [clockSetting PllSource { select: Hse }, "
-      "clockSetting MainPll { multiplier: 16 }]");
-
-  strd::HardwareResolver resolver(strideRoot);
-  resolver.addSearchDirectory(dir.generic_string());
-  const std::vector<std::pair<std::string, std::string>> boards = {
-      {"STM32F4", "STM32F4Discovery"}, {"STM32F4", "CrystalF4"},
-      {"STM32F4", "HalfAhbClock"},     {"STM32F7", "STM32F746GDiscovery"},
-      {"STM32F7", "NucleoF767ZI"},     {"STM32F7", "SaturnM7"},
-      {"STM32F7", "CrystalF7"},        {"STM32F7", "HsiF7"},
-      {"STM32G0", "NucleoG0B1RE"},     {"STM32G0", "NucleoG0B1RENoStLink"},
-      {"STM32G0", "CrystalG0"}};
-  for (const auto &[platform, name] : boards) {
-    SCOPED_TRACE(name);
-    std::string error;
-    auto hw = resolver.resolve(platform, name, &error);
-    ASSERT_TRUE(hw.has_value()) << error;
-    strd::Stm32Board board;
-    ASSERT_TRUE(strd::resolveStm32Board(*hw, board, error)) << error;
-    auto tree = strd::evaluateClockTree(*hw);
-    ASSERT_TRUE(tree.ok) << tree.error;
-    const auto &c = board.clock;
-    const bool g0 = c.rcc == strd::Stm32Rcc::G0;
-    EXPECT_EQ(tree.hz("Sysclk"), c.sysclkHz);
-    EXPECT_EQ(tree.hz("Hclk"), c.hclkHz);
-    EXPECT_EQ(tree.coreHz, c.hclkHz);
-    EXPECT_EQ(tree.hz(g0 ? "Pclk" : "Pclk1"), c.pclk1Hz);
-    EXPECT_EQ(tree.hz(g0 ? "Pclk" : "Pclk2"), c.pclk2Hz);
-    if (c.pll) {
-      EXPECT_EQ(tree.node("MainPll")->referenceHz, c.vcoInHz);
-      EXPECT_EQ(tree.hz("MainPll"), c.vcoOutHz);
-      if (!g0) {
-        EXPECT_EQ(tree.hz("PllQ"), c.pllQHz);
-      }
-    }
-    // The tree selects HSE exactly when the clocks do.
-    const auto *source = tree.node("PllSource");
-    ASSERT_NE(source, nullptr);
-    const std::string picked = strd::ASTQuery::valueText(
-        hw->entry("clockSettings", "PllSource")->getPropertyValue("select"));
-    EXPECT_EQ(picked == "Hse", c.hse);
-  }
+  // 168 MHz / 16 = 10.5 MHz still runs 115200 baud; the check names the clock.
+  ASSERT_TRUE(resolve("SlowConsole", bad, error)) << error;
+  EXPECT_EQ(bad.console.clockHz, 10500000);
 
   std::filesystem::remove_all(dir, ec);
 }

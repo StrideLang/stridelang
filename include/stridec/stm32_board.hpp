@@ -1,16 +1,16 @@
 #pragma once
 
 // What the STM32 runtime needs to know about a board, resolved from the
-// board's and device's Stride data (`clocks`, `clockLimits`, `console`,
-// `peripherals`, `ports`), validated, and written as stride_board.h.
+// board's and device's Stride data (`clockTree`, `clockSettings`,
+// `clockSequence`, `console`, `peripherals`, `ports`), validated, and written
+// as stride_board.h.
 //
-// The clock part covers two clock-controller designs, named by the ip of the
-// device's `clockController` peripheral:
-//   - "stm32.rcc.f4" (F2/F4/F7): one PLL fed by HSI or HSE, SYSCLK from its P
-//     output, AHB/APB1/APB2 dividers, voltage scale and over-drive;
-//   - "stm32.rcc.g0" (G0): SYSCLK from the PLL's R output, one APB bus.
-// Both take flash wait states from clockLimits. See doc/clocking.md in
-// strideroot for the general clock model this is the first step of.
+// Nothing here knows a clock controller: the device's clock tree gives the
+// frequencies, and its clockSequence the register writes and waits that
+// start them, which the runtime runs in order. See doc/clocking.md in
+// strideroot.
+
+#include "stride/stridegen/clocktree.hpp"
 
 #include <cstdint>
 #include <string>
@@ -19,28 +19,10 @@ namespace strd {
 
 class ResolvedHardware;
 
-enum class Stm32Rcc { F4, G0 };
-
-struct Stm32ClockPlan {
-  Stm32Rcc rcc = Stm32Rcc::F4;
-  int64_t rccBase = 0;
-  int64_t flashBase = 0;      // the flash interface (FLASH_ACR at +0)
-  int64_t powerBase = 0;      // 0: the device declares no power controller
-  int64_t powerEnableRegister = 0;
-  int powerEnableBit = 0;
-  bool singleApb = false;     // one APB bus: pclk2 is pclk1
-  bool pll = false;
-  bool hse = false;       // the PLL (or SYSCLK) runs from the crystal
-  bool hseBypass = false; // an external clock signal, not a crystal
-  int64_t sourceHz = 0;   // HSI or HSE
-  int64_t pllM = 0, pllN = 0, pllP = 0, pllQ = 0, pllR = 0;
-  int64_t ahbDivider = 1, apb1Divider = 1, apb2Divider = 1;
-  int64_t sysclkHz = 0, hclkHz = 0, pclk1Hz = 0, pclk2Hz = 0;
-  int64_t vcoInHz = 0, vcoOutHz = 0, pllQHz = 0;
-  int64_t flashLatency = 0;
-  int64_t flashFlags = 0;   // FLASH_ACR accelerator bits
-  int64_t voltageScale = 0; // PWR_CR(1) VOS bits
-  bool overDrive = false;
+struct Stm32Clocks {
+  ClockTreeResult tree;  // every node's frequency
+  ClockStartPlan start;  // the register operations that start them
+  int64_t coreHz = 0;    // the coreClock node's frequency, == `clock`
 };
 
 struct Stm32ConsolePin {
@@ -56,6 +38,7 @@ struct Stm32Console {
   std::string peripheral;
   int64_t base = 0;
   bool usartV1 = false; // STM32F1/F2/F4 USART (SR/DR); else F7/G0/L4/H7 (ISR/RDR/TDR)
+  std::string clock;    // the clockTree node that clocks it
   int64_t clockHz = 0;
   int64_t enableRegister = 0;
   int enableBit = 0;
@@ -69,7 +52,7 @@ struct Stm32Board {
   std::string fpu; // empty: no FPU
   int64_t flashBytes = 0;
   int64_t ramBytes = 0;
-  Stm32ClockPlan clock;
+  Stm32Clocks clock;
   Stm32Console console;
 };
 

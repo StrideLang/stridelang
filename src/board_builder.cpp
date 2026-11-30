@@ -1440,9 +1440,9 @@ bool buildAndUploadStm32Firmware(const BoardBuildOptions &opts,
     header << stm32BoardHeader(hw, board);
   }
   if (opts.verbose) {
-    out << "Clocks: SYSCLK " << board.clock.sysclkHz << " Hz, APB1 "
-        << board.clock.pclk1Hz << " Hz, APB2 " << board.clock.pclk2Hz
-        << " Hz, " << board.clock.flashLatency << " flash wait states\n";
+    out << "Clocks: " << board.clock.tree.coreClock << " "
+        << board.clock.coreHz << " Hz, started in "
+        << board.clock.start.operations.size() << " register steps\n";
   }
 
   const std::filesystem::path cmakeBuildDir =
