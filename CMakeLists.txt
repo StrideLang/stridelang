@@ -58,6 +58,7 @@ add_library(stridec_driver STATIC
     src/driver.cpp
     src/board_builder.cpp
     src/command_flasher.cpp
+    src/device_probe.cpp
     src/stm32_board.cpp
     src/target_runner.cpp
 )
@@ -77,7 +78,7 @@ target_link_libraries(stridec_driver PUBLIC
     StrideGen
 )
 if (WIN32)
-    target_link_libraries(stridec_driver PUBLIC advapi32)
+    target_link_libraries(stridec_driver PUBLIC advapi32 setupapi)
 endif()
 
 # The string runtime's C source, embedded so a board build compiles the

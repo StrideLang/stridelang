@@ -1,5 +1,6 @@
 #include "stridec/board_builder.hpp"
 #include "stridec/command_flasher.hpp"
+#include "stridec/device_probe.hpp"
 
 #include "stride/parser/ast.h"
 #include "stride/utils/featureresolver.h"
@@ -1171,14 +1172,29 @@ int runUnifiedCommand(const std::vector<std::string> &args,
 
 int runDevicesCommand(const std::vector<std::string> &args, std::ostream &out,
                       std::ostream &err) {
+  return runDevicesCommand(args, ASTFunctions::getDefaultStrideRoot(), out, err);
+}
+
+int runDevicesCommand(const std::vector<std::string> &args,
+                      const std::string &strideRoot, std::ostream &out,
+                      std::ostream &err) {
   bool json = false;
+  ProbeOptions probeOpts;
+  probeOpts.strideRoot = strideRoot;
+
   for (const auto &arg : args) {
     if (arg == "-h" || arg == "--help") {
-      out << "Usage: stride devices [--json]\n\n"
-          << "List connected serial/hardware devices and desktop host target.\n";
+      out << "Usage: stride devices [--json] [--no-probe] [--strideroot=<dir>] [-v]\n\n"
+          << "List connected serial/hardware devices, probe board identity, and desktop host target.\n";
       return 0;
     } else if (arg == "--json") {
       json = true;
+    } else if (arg == "--no-probe") {
+      probeOpts.activeProbe = false;
+    } else if (arg == "-v" || arg == "--verbose") {
+      probeOpts.verbose = true;
+    } else if (arg.rfind("--strideroot=", 0) == 0) {
+      probeOpts.strideRoot = arg.substr(13);
     } else {
       err << "stride: error: unknown option '" << arg
           << "' for 'stride devices'\n";
@@ -1186,27 +1202,85 @@ int runDevicesCommand(const std::vector<std::string> &args, std::ostream &out,
     }
   }
 
-  std::vector<SerialDeviceInfo> serials = enumerateSerialDevices();
+  std::vector<ProbedDevice> devices =
+      probeConnectedDevices(probeOpts, probeOpts.verbose ? &out : nullptr);
+
+  auto writeJsonStringArray = [&](const std::vector<std::string> &items) {
+    out << "[";
+    for (size_t i = 0; i < items.size(); ++i) {
+      if (i > 0) {
+        out << ", ";
+      }
+      out << "\"" << escapeJsonString(items[i]) << "\"";
+    }
+    out << "]";
+  };
+
   if (json) {
     out << "{\n  \"devices\": [\n"
         << "    { \"kind\": \"desktop\", \"id\": \"localhost\", \"name\": "
            "\"Host Desktop\" }";
-    for (const auto &dev : serials) {
-      out << ",\n    { \"kind\": \"serial\", \"port\": \""
-          << escapeJsonString(dev.port) << "\", \"vidPid\": \""
-          << escapeJsonString(dev.vidPid) << "\" }";
+    for (const auto &dev : devices) {
+      out << ",\n    { \"kind\": \"" << escapeJsonString(dev.kind)
+          << "\", \"port\": \"" << escapeJsonString(dev.port)
+          << "\", \"vidPid\": \"" << escapeJsonString(dev.vidPid)
+          << "\", \"description\": \"" << escapeJsonString(dev.description)
+          << "\", \"boards\": ";
+      writeJsonStringArray(dev.boards);
+      out << ", \"device\": \"" << escapeJsonString(dev.device)
+          << "\", \"platforms\": ";
+      writeJsonStringArray(dev.platforms);
+      out << ", \"probe\": \"" << escapeJsonString(dev.probeMethod)
+          << "\", \"confirmed\": " << (dev.confirmed ? "true" : "false")
+          << " }";
     }
     out << "\n  ]\n}\n";
   } else {
     out << "Available Targets & Devices:\n"
         << "  - localhost (Host Desktop)\n";
-    if (serials.empty()) {
-      out << "  (No active serial ports detected)\n";
+    if (devices.empty()) {
+      out << "  (No connected hardware devices detected)\n";
     } else {
-      for (const auto &dev : serials) {
-        out << "  - " << dev.port;
+      for (const auto &dev : devices) {
+        out << "  - ";
+        if (!dev.port.empty()) {
+          out << dev.port;
+        } else if (!dev.vidPid.empty()) {
+          out << "USB";
+        } else {
+          out << "Probe";
+        }
         if (!dev.vidPid.empty()) {
           out << " [USB " << dev.vidPid << "]";
+        }
+        if (dev.confirmed && !dev.boards.empty()) {
+          out << " -> " << dev.boards.front();
+          if (!dev.device.empty() || !dev.platforms.empty()) {
+            out << " (";
+            if (!dev.device.empty()) {
+              out << dev.device;
+            }
+            if (!dev.platforms.empty()) {
+              if (!dev.device.empty()) {
+                out << ", ";
+              }
+              out << "platform: ";
+              for (size_t i = 0; i < dev.platforms.size(); ++i) {
+                if (i > 0) out << "/";
+                out << dev.platforms[i];
+              }
+            }
+            out << ")";
+          }
+          if (!dev.probeMethod.empty()) {
+            out << " [confirmed via " << dev.probeMethod << "]";
+          }
+        } else if (!dev.boards.empty()) {
+          out << " -> candidates: ";
+          for (size_t i = 0; i < dev.boards.size(); ++i) {
+            if (i > 0) out << ", ";
+            out << dev.boards[i];
+          }
         }
         out << "\n";
       }

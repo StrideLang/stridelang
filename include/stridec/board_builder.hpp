@@ -159,7 +159,13 @@ int runUnifiedCommand(const std::vector<std::string> &args,
                       std::ostream &err = std::cerr);
 
 // Implements 'stride devices [--json]'.
+std::string findInstalledOpenOcd(const std::string &strideRoot);
+std::string findInstalledPicotool(const std::string &strideRoot);
+
+int runDevicesCommand(const std::vector<std::string> &args, std::ostream &out,
+                      std::ostream &err = std::cerr);
 int runDevicesCommand(const std::vector<std::string> &args,
+                      const std::string &strideRoot,
                       std::ostream &out = std::cout,
                       std::ostream &err = std::cerr);
 

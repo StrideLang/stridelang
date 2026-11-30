@@ -1,0 +1,702 @@
+#include "stridec/device_probe.hpp"
+
+#include "stride/stridegen/hardwareresolver.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <ostream>
+#include <set>
+#include <sstream>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <setupapi.h>
+#else
+#include <sys/wait.h>
+#endif
+
+namespace strd {
+
+namespace {
+
+std::string toUpperStr(std::string s) {
+  for (char &c : s) {
+    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  }
+  return s;
+}
+
+std::string trimStr(const std::string &s) {
+  size_t b = 0;
+  while (b < s.size() && std::isspace(static_cast<unsigned char>(s[b]))) {
+    ++b;
+  }
+  size_t e = s.size();
+  while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) {
+    --e;
+  }
+  return s.substr(b, e - b);
+}
+
+std::string extractVidPidFromHardwareId(const std::string &hwId) {
+  std::string upper = toUpperStr(hwId);
+  auto vidPos = upper.find("VID_");
+  auto pidPos = upper.find("PID_");
+  if (vidPos != std::string::npos && pidPos != std::string::npos &&
+      vidPos + 8 <= upper.size() && pidPos + 8 <= upper.size()) {
+    std::string vid = upper.substr(vidPos + 4, 4);
+    std::string pid = upper.substr(pidPos + 4, 4);
+    auto isHex4 = [](const std::string &h) {
+      return h.size() == 4 &&
+             std::all_of(h.begin(), h.end(), [](unsigned char c) {
+               return std::isxdigit(c) != 0;
+             });
+    };
+    if (isHex4(vid) && isHex4(pid)) {
+      return vid + ":" + pid;
+    }
+  }
+  return {};
+}
+
+bool captureCommandOutput(const std::string &exe,
+                          const std::vector<std::string> &args,
+                          std::string &output, int &exitCode) {
+  output.clear();
+  exitCode = -1;
+
+#ifdef _WIN32
+  auto quoteWin = [](const std::string &arg) -> std::string {
+    if (arg.empty()) {
+      return "\"\"";
+    }
+    if (arg.find_first_of(" \t\"") == std::string::npos) {
+      return arg;
+    }
+    std::string res = "\"";
+    for (size_t i = 0; i < arg.size(); ++i) {
+      size_t backslashes = 0;
+      while (i < arg.size() && arg[i] == '\\') {
+        ++backslashes;
+        ++i;
+      }
+      if (i == arg.size()) {
+        res.append(backslashes * 2, '\\');
+        break;
+      } else if (arg[i] == '"') {
+        res.append(backslashes * 2 + 1, '\\');
+        res.push_back('"');
+      } else {
+        res.append(backslashes, '\\');
+        res.push_back(arg[i]);
+      }
+    }
+    res.push_back('"');
+    return res;
+  };
+
+  SECURITY_ATTRIBUTES sa{};
+  sa.nLength = sizeof(sa);
+  sa.bInheritHandle = TRUE;
+
+  HANDLE readPipe = nullptr;
+  HANDLE writePipe = nullptr;
+  if (!CreatePipe(&readPipe, &writePipe, &sa, 0)) {
+    return false;
+  }
+  SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+
+  std::string cmdLine = quoteWin(exe);
+  for (const auto &a : args) {
+    cmdLine += " " + quoteWin(a);
+  }
+
+  STARTUPINFOA si{};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdOutput = writePipe;
+  si.hStdError = writePipe;
+  si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+
+  PROCESS_INFORMATION pi{};
+  std::vector<char> mutableCmd(cmdLine.begin(), cmdLine.end());
+  mutableCmd.push_back('\0');
+
+  BOOL ok = CreateProcessA(exe.c_str(), mutableCmd.data(), nullptr, nullptr,
+                           TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+  CloseHandle(writePipe);
+  if (!ok) {
+    CloseHandle(readPipe);
+    return false;
+  }
+
+  char buf[4096];
+  DWORD bytesRead = 0;
+  while (ReadFile(readPipe, buf, sizeof(buf), &bytesRead, nullptr) &&
+         bytesRead > 0) {
+    output.append(buf, bytesRead);
+  }
+  CloseHandle(readPipe);
+
+  WaitForSingleObject(pi.hProcess, 10000);
+  DWORD code = 1;
+  GetExitCodeProcess(pi.hProcess, &code);
+  CloseHandle(pi.hProcess);
+  CloseHandle(pi.hThread);
+  exitCode = static_cast<int>(code);
+  return true;
+#else
+  std::string cmd = "\"" + exe + "\"";
+  for (const auto &a : args) {
+    cmd += " \"" + a + "\"";
+  }
+  cmd += " 2>&1";
+  FILE *pipe = popen(cmd.c_str(), "r");
+  if (!pipe) {
+    return false;
+  }
+  char buf[4096];
+  while (size_t n = std::fread(buf, 1, sizeof(buf), pipe)) {
+    output.append(buf, n);
+  }
+  int status = pclose(pipe);
+  if (WIFEXITED(status)) {
+    exitCode = WEXITSTATUS(status);
+  } else {
+    exitCode = -1;
+  }
+  return true;
+#endif
+}
+
+bool isStLinkVidPid(const std::string &vidPid) {
+  static constexpr const char *kStLinkIds[] = {
+      "0483:3748", "0483:374B", "0483:374E",
+      "0483:374F", "0483:3753", "0483:3754",
+  };
+  const std::string upper = toUpperStr(vidPid);
+  for (const char *id : kStLinkIds) {
+    if (upper == id) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool parseMdwAddressValue(const std::string &output, const std::string &addrHex,
+                          uint32_t &outVal) {
+  std::string needle = toUpperStr(addrHex) + ":";
+  std::istringstream iss(output);
+  std::string line;
+  while (std::getline(iss, line)) {
+    std::string upperLine = toUpperStr(line);
+    auto pos = upperLine.find(needle);
+    if (pos == std::string::npos) {
+      continue;
+    }
+    std::string rest = trimStr(upperLine.substr(pos + needle.size()));
+    std::istringstream valStream(rest);
+    std::string tok;
+    if (valStream >> tok) {
+      try {
+        size_t idx = 0;
+        uint32_t parsed = static_cast<uint32_t>(std::stoul(tok, &idx, 16));
+        if (idx > 0) {
+          outVal = parsed;
+          return true;
+        }
+      } catch (...) {
+      }
+    }
+  }
+  return false;
+}
+
+void mergeUniqueSorted(std::vector<std::string> &target,
+                       const std::vector<std::string> &items) {
+  std::set<std::string> seen(target.begin(), target.end());
+  for (const auto &item : items) {
+    if (!item.empty() && seen.insert(item).second) {
+      target.push_back(item);
+    }
+  }
+  std::sort(target.begin(), target.end());
+}
+
+} // namespace
+
+std::vector<UsbDeviceInfo> enumeratePresentUsbDevices() {
+  std::vector<UsbDeviceInfo> result;
+
+#ifdef _WIN32
+  HDEVINFO devInfo = SetupDiGetClassDevsA(
+      nullptr, "USB", nullptr, DIGCF_PRESENT | DIGCF_ALLCLASSES);
+  if (devInfo == INVALID_HANDLE_VALUE) {
+    return result;
+  }
+
+  // Deduplicate composite interfaces of the same physical VID:PID unless they
+  // carry distinct COM ports.
+  std::map<std::string, UsbDeviceInfo> byKey;
+  SP_DEVINFO_DATA devData{};
+  devData.cbSize = sizeof(devData);
+
+  for (DWORD idx = 0; SetupDiEnumDeviceInfo(devInfo, idx, &devData); ++idx) {
+    char hwIdBuf[1024]{};
+    DWORD regType = 0;
+    if (!SetupDiGetDeviceRegistryPropertyA(
+            devInfo, &devData, SPDRP_HARDWAREID, &regType,
+            reinterpret_cast<PBYTE>(hwIdBuf), sizeof(hwIdBuf) - 1, nullptr)) {
+      continue;
+    }
+
+    std::string vidPid = extractVidPidFromHardwareId(hwIdBuf);
+    if (vidPid.empty()) {
+      continue;
+    }
+
+    std::string desc;
+    char descBuf[512]{};
+    if (SetupDiGetDeviceRegistryPropertyA(
+            devInfo, &devData, SPDRP_FRIENDLYNAME, &regType,
+            reinterpret_cast<PBYTE>(descBuf), sizeof(descBuf) - 1, nullptr) ||
+        SetupDiGetDeviceRegistryPropertyA(
+            devInfo, &devData, SPDRP_DEVICEDESC, &regType,
+            reinterpret_cast<PBYTE>(descBuf), sizeof(descBuf) - 1, nullptr)) {
+      desc = trimStr(descBuf);
+    }
+
+    std::string port;
+    HKEY hDevKey = SetupDiOpenDevRegKey(devInfo, &devData, DICS_FLAG_GLOBAL, 0,
+                                        DIREG_DEV, KEY_READ);
+    if (hDevKey != INVALID_HANDLE_VALUE) {
+      char portBuf[128]{};
+      DWORD portLen = sizeof(portBuf);
+      DWORD type = 0;
+      if (RegQueryValueExA(hDevKey, "PortName", nullptr, &type,
+                           reinterpret_cast<LPBYTE>(portBuf),
+                           &portLen) == ERROR_SUCCESS &&
+          type == REG_SZ) {
+        port = trimStr(portBuf);
+      }
+      RegCloseKey(hDevKey);
+    }
+
+    const std::string key = vidPid + "|" + toUpperStr(port);
+    auto it = byKey.find(key);
+    if (it == byKey.end()) {
+      UsbDeviceInfo info;
+      info.vidPid = vidPid;
+      info.port = port;
+      info.description = desc;
+      byKey.emplace(key, std::move(info));
+    } else if (it->second.description.empty() && !desc.empty()) {
+      it->second.description = desc;
+    }
+  }
+
+  SetupDiDestroyDeviceInfoList(devInfo);
+
+  // If a VID:PID has an entry with a COM port, drop the portless composite
+  // parent/sibling entries for that same VID:PID so one board isn't listed
+  // twice.
+  std::set<std::string> vidPidsWithPort;
+  for (const auto &[k, info] : byKey) {
+    if (!info.port.empty()) {
+      vidPidsWithPort.insert(info.vidPid);
+    }
+  }
+  for (const auto &[k, info] : byKey) {
+    if (info.port.empty() && vidPidsWithPort.count(info.vidPid)) {
+      continue;
+    }
+    result.push_back(info);
+  }
+#elif defined(__linux__)
+  std::error_code ec;
+  const std::filesystem::path usbRoot("/sys/bus/usb/devices");
+  if (std::filesystem::exists(usbRoot, ec)) {
+    std::set<std::string> seenVidPid;
+    for (const auto &entry : std::filesystem::directory_iterator(usbRoot, ec)) {
+      std::ifstream vidIn(entry.path() / "idVendor");
+      std::ifstream pidIn(entry.path() / "idProduct");
+      if (!vidIn || !pidIn) {
+        continue;
+      }
+      std::string vid, pid;
+      std::getline(vidIn, vid);
+      std::getline(pidIn, pid);
+      vid = toUpperStr(trimStr(vid));
+      pid = toUpperStr(trimStr(pid));
+      if (vid.size() != 4 || pid.size() != 4) {
+        continue;
+      }
+      std::string vidPid = vid + ":" + pid;
+      if (!seenVidPid.insert(vidPid).second) {
+        continue;
+      }
+      UsbDeviceInfo info;
+      info.vidPid = vidPid;
+      std::ifstream prodIn(entry.path() / "product");
+      if (prodIn) {
+        std::getline(prodIn, info.description);
+        info.description = trimStr(info.description);
+      }
+      result.push_back(std::move(info));
+    }
+  }
+#endif
+
+  return result;
+}
+
+std::vector<BoardCatalogEntry> loadBoardCatalog(const std::string &strideRoot) {
+  std::vector<BoardCatalogEntry> catalog;
+  if (strideRoot.empty()) {
+    return catalog;
+  }
+
+  std::error_code ec;
+  const std::filesystem::path hwRoot =
+      std::filesystem::path(strideRoot) / "hardware";
+  if (!std::filesystem::exists(hwRoot, ec)) {
+    return catalog;
+  }
+
+  HardwareResolver resolver(strideRoot);
+  for (const auto &family : resolver.hardwareFamilies()) {
+    const std::filesystem::path boardsDir = hwRoot / family / "boards";
+    if (!std::filesystem::exists(boardsDir, ec) ||
+        !std::filesystem::is_directory(boardsDir, ec)) {
+      continue;
+    }
+    for (const auto &entry :
+         std::filesystem::directory_iterator(boardsDir, ec)) {
+      if (!entry.is_regular_file(ec) ||
+          entry.path().extension() != ".stride") {
+        continue;
+      }
+      const std::string boardName = entry.path().stem().string();
+      auto hw = resolver.resolve("", boardName);
+      if (!hw) {
+        continue;
+      }
+      BoardCatalogEntry item;
+      item.boardName = hw->name();
+      item.deviceName = hw->layerName(HardwareKind::Device);
+      item.platforms = resolver.platformsSupporting(*hw);
+      item.meta = hw->stringProperty("meta");
+      for (const auto &u : hw->nameListProperty("usb")) {
+        item.usbIds.push_back(toUpperStr(u));
+      }
+      catalog.push_back(std::move(item));
+    }
+  }
+
+  std::sort(catalog.begin(), catalog.end(),
+            [](const BoardCatalogEntry &a, const BoardCatalogEntry &b) {
+              return a.boardName < b.boardName;
+            });
+  return catalog;
+}
+
+std::vector<ProbedDevice>
+matchConnectedDevices(const std::vector<SerialDeviceInfo> &serials,
+                      const std::vector<UsbDeviceInfo> &usbDevices,
+                      const std::vector<BoardCatalogEntry> &catalog) {
+  std::vector<ProbedDevice> devices;
+  std::set<std::string> coveredPorts;
+  std::set<std::string> coveredVidPids;
+
+  auto populateCatalogMatches = [&](ProbedDevice &dev) {
+    if (dev.vidPid.empty()) {
+      return;
+    }
+    const std::string upperVp = toUpperStr(dev.vidPid);
+    std::set<std::string> matchedBoards;
+    std::set<std::string> matchedPlatforms;
+    std::string singleDevice;
+
+    for (const auto &entry : catalog) {
+      if (std::find(entry.usbIds.begin(), entry.usbIds.end(), upperVp) !=
+          entry.usbIds.end()) {
+        matchedBoards.insert(entry.boardName);
+        for (const auto &p : entry.platforms) {
+          matchedPlatforms.insert(p);
+        }
+        singleDevice = entry.deviceName;
+      }
+    }
+
+    dev.boards.assign(matchedBoards.begin(), matchedBoards.end());
+    dev.platforms.assign(matchedPlatforms.begin(), matchedPlatforms.end());
+    if (!dev.boards.empty()) {
+      dev.probeMethod = "usb";
+      if (dev.boards.size() == 1) {
+        dev.confirmed = true;
+        dev.device = singleDevice;
+      }
+    }
+  };
+
+  // 1. Start from active serial ports, enriching with USB descriptions.
+  for (const auto &ser : serials) {
+    ProbedDevice dev;
+    dev.kind = "serial";
+    dev.port = ser.port;
+    dev.vidPid = toUpperStr(ser.vidPid);
+
+    for (const auto &u : usbDevices) {
+      if ((!ser.port.empty() && toUpperStr(u.port) == toUpperStr(ser.port)) ||
+          (!dev.vidPid.empty() && toUpperStr(u.vidPid) == dev.vidPid)) {
+        if (dev.vidPid.empty()) {
+          dev.vidPid = toUpperStr(u.vidPid);
+        }
+        if (dev.description.empty()) {
+          dev.description = u.description;
+        }
+        break;
+      }
+    }
+
+    populateCatalogMatches(dev);
+    if (!dev.port.empty()) {
+      coveredPorts.insert(toUpperStr(dev.port));
+    }
+    if (!dev.vidPid.empty()) {
+      coveredVidPids.insert(dev.vidPid);
+    }
+    devices.push_back(std::move(dev));
+  }
+
+  // 2. Add present USB devices that weren't already covered by a serial port
+  //    (e.g., Pico in BOOTSEL mode or pure SWD probes like ST-LINK/V2).
+  for (const auto &u : usbDevices) {
+    const std::string upperVp = toUpperStr(u.vidPid);
+    const std::string upperPort = toUpperStr(u.port);
+    if (!upperPort.empty() && coveredPorts.count(upperPort)) {
+      continue;
+    }
+    if (upperPort.empty() && !upperVp.empty() &&
+        coveredVidPids.count(upperVp)) {
+      continue;
+    }
+
+    ProbedDevice dev;
+    dev.kind = u.port.empty() ? "usb" : "serial";
+    dev.port = u.port;
+    dev.vidPid = upperVp;
+    dev.description = u.description;
+    populateCatalogMatches(dev);
+
+    // Only include non-serial USB devices if they match a known board or
+    // debug probe so we don't spam `stride devices` with mice/keyboards/hubs.
+    if (dev.port.empty() && dev.boards.empty() && !isStLinkVidPid(upperVp)) {
+      continue;
+    }
+    if (!upperVp.empty()) {
+      coveredVidPids.insert(upperVp);
+    }
+    devices.push_back(std::move(dev));
+  }
+
+  return devices;
+}
+
+void applyProbedDeviceMatch(std::vector<ProbedDevice> &devices,
+                            const std::string &deviceName,
+                            const std::string &probeMethod,
+                            const std::vector<BoardCatalogEntry> &catalog,
+                            const std::string &vidPidHint) {
+  if (deviceName.empty()) {
+    return;
+  }
+
+  std::vector<std::string> matchingBoards;
+  std::vector<std::string> matchingPlatforms;
+  for (const auto &entry : catalog) {
+    if (entry.deviceName == deviceName) {
+      matchingBoards.push_back(entry.boardName);
+      mergeUniqueSorted(matchingPlatforms, entry.platforms);
+    }
+  }
+  std::sort(matchingBoards.begin(), matchingBoards.end());
+
+  // Try to narrow an existing connected device entry.
+  for (auto &dev : devices) {
+    if (!vidPidHint.empty() &&
+        toUpperStr(dev.vidPid).rfind(toUpperStr(vidPidHint), 0) != 0) {
+      continue;
+    }
+
+    bool overlaps = false;
+    std::vector<std::string> narrowed;
+    for (const auto &b : dev.boards) {
+      if (std::find(matchingBoards.begin(), matchingBoards.end(), b) !=
+          matchingBoards.end()) {
+        narrowed.push_back(b);
+        overlaps = true;
+      }
+    }
+
+    if (overlaps) {
+      dev.boards = std::move(narrowed);
+      dev.device = deviceName;
+      dev.platforms.clear();
+      for (const auto &b : dev.boards) {
+        for (const auto &entry : catalog) {
+          if (entry.boardName == b) {
+            mergeUniqueSorted(dev.platforms, entry.platforms);
+          }
+        }
+      }
+      dev.probeMethod = probeMethod;
+      dev.confirmed = (dev.boards.size() == 1);
+      return;
+    }
+  }
+
+  // Otherwise append a new probed device (e.g. external SWD probe or BOOTSEL
+  // device not seen by OS serial enumeration).
+  ProbedDevice probed;
+  probed.kind = "probe";
+  probed.device = deviceName;
+  probed.boards = std::move(matchingBoards);
+  probed.platforms = std::move(matchingPlatforms);
+  probed.probeMethod = probeMethod;
+  probed.confirmed = (probed.boards.size() == 1);
+  devices.push_back(std::move(probed));
+}
+
+std::string identifyStm32FromIdcode(uint32_t idcode) {
+  const uint32_t devId = idcode & 0xFFFu;
+  switch (devId) {
+  case 0x467:
+    return "STM32G0B1RE";
+  case 0x413:
+    return "STM32F407VG";
+  case 0x449:
+    return "STM32F746NG";
+  case 0x451:
+    return "STM32F767ZI";
+  default:
+    return {};
+  }
+}
+
+std::string identifyStm32FromOpenOcdOutput(const std::string &output) {
+  uint32_t cpuid = 0;
+  if (!parseMdwAddressValue(output, "0xE000ED00", cpuid)) {
+    return {};
+  }
+  const uint32_t partNo = (cpuid >> 4) & 0xFFFu;
+  uint32_t idcode = 0;
+  if (partNo == 0xC60) {
+    // Cortex-M0+ (STM32G0): DBG_IDCODE is at 0x40015800.
+    if (!parseMdwAddressValue(output, "0x40015800", idcode)) {
+      return {};
+    }
+  } else {
+    // Cortex-M4 / M7 (STM32F4 / STM32F7): DBGMCU_IDCODE is at 0xE0042000.
+    if (!parseMdwAddressValue(output, "0xE0042000", idcode)) {
+      return {};
+    }
+  }
+  return identifyStm32FromIdcode(idcode);
+}
+
+std::string identifyPicoFromPicotoolOutput(const std::string &output) {
+  const std::string upper = toUpperStr(output);
+  if (upper.find("RP2350") != std::string::npos) {
+    return "RP2350";
+  }
+  if (upper.find("RP2040") != std::string::npos) {
+    return "RP2040";
+  }
+  return {};
+}
+
+std::vector<ProbedDevice>
+probeConnectedDevices(const ProbeOptions &opts, std::ostream *verboseOut) {
+  const std::vector<SerialDeviceInfo> serials = enumerateSerialDevices();
+  const std::vector<UsbDeviceInfo> usbDevices = enumeratePresentUsbDevices();
+  const std::vector<BoardCatalogEntry> catalog =
+      loadBoardCatalog(opts.strideRoot);
+
+  std::vector<ProbedDevice> devices =
+      matchConnectedDevices(serials, usbDevices, catalog);
+
+  if (!opts.activeProbe) {
+    return devices;
+  }
+
+  // 1. Probe Raspberry Pi Pico / Pico 2 via picotool if a 2E8A USB device is
+  //    present (or if no USB devices were enumerated).
+  const bool hasPicoUsb = std::any_of(
+      devices.begin(), devices.end(), [](const ProbedDevice &d) {
+        return toUpperStr(d.vidPid).rfind("2E8A:", 0) == 0;
+      });
+  if (hasPicoUsb || devices.empty()) {
+    const std::string picotoolExe = findInstalledPicotool(opts.strideRoot);
+    if (!picotoolExe.empty()) {
+      std::string out;
+      int rc = -1;
+      if (opts.verbose && verboseOut) {
+        *verboseOut << "  [probe] " << picotoolExe << " info\n";
+      }
+      if (captureCommandOutput(picotoolExe, {"info"}, out, rc) && rc == 0) {
+        if (const std::string picoDev = identifyPicoFromPicotoolOutput(out);
+            !picoDev.empty()) {
+          applyProbedDeviceMatch(devices, picoDev, "picotool", catalog, "2E8A:");
+        }
+      }
+    }
+  }
+
+  // 2. Probe STM32 via OpenOCD if an ST-LINK is present and not yet confirmed.
+  const bool hasUnconfirmedStLink = std::any_of(
+      devices.begin(), devices.end(), [](const ProbedDevice &d) {
+        return isStLinkVidPid(d.vidPid) && !d.confirmed;
+      });
+  if (hasUnconfirmedStLink) {
+    const std::string openocdExe = findInstalledOpenOcd(opts.strideRoot);
+    if (!openocdExe.empty()) {
+      std::string out;
+      int rc = -1;
+      const std::vector<std::string> args = {
+          "-f", "interface/stlink.cfg",
+          "-c",
+          "transport select hla_swd; "
+          "source [find target/swj-dp.tcl]; "
+          "swj_newdap probe cpu -irlen 4; "
+          "dap create probe.dap -chain-position probe.cpu; "
+          "target create probe.cpu cortex_m -dap probe.dap; "
+          "adapter speed 4000; "
+          "init; "
+          "probe.cpu mdw 0xE000ED00; "
+          "probe.cpu mdw 0x40015800; "
+          "probe.cpu mdw 0xE0042000; "
+          "shutdown"};
+      if (opts.verbose && verboseOut) {
+        *verboseOut << "  [probe] " << openocdExe
+                    << " -f interface/stlink.cfg (SWD CPUID/IDCODE)\n";
+      }
+      if (captureCommandOutput(openocdExe, args, out, rc) && rc == 0) {
+        if (const std::string stm32Dev = identifyStm32FromOpenOcdOutput(out);
+            !stm32Dev.empty()) {
+          applyProbedDeviceMatch(devices, stm32Dev, "openocd", catalog, "0483:");
+        }
+      }
+    }
+  }
+
+  return devices;
+}
+
+} // namespace strd

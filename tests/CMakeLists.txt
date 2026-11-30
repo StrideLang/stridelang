@@ -18,6 +18,7 @@ add_executable(stridelang_tests
     stridec_test.cpp
     cli_test.cpp
     command_flasher_test.cpp
+    device_probe_test.cpp
     cross_compile_test.cpp
 )
 
@@ -47,8 +48,12 @@ add_test(
         --build-config "$<CONFIG>"
         --build-options "-DSTRIDE_CMAKE_MODULE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../cmake"
                         "-DSTRIDE_COMPILER_BIN=$<TARGET_FILE:stridec>"
+                        "-DSTRIDE_COMPILER_ARGS=--strideroot=${STRIDEROOT}"
         --test-command test_dsp_firmware
 )
 
+if(STRIDEROOT AND EXISTS "${STRIDEROOT}")
+    list(APPEND STRIDE_COMPILER_ARGS "--strideroot=${STRIDEROOT}")
+endif()
 set(STRIDE_CMAKE_MODULE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../cmake")
 add_subdirectory("data/cmake_test_project/")

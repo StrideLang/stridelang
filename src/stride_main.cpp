@@ -313,7 +313,7 @@ int main(int argc, char *argv[]) {
     for (int i = 2; i < argc; ++i) {
       devArgs.push_back(argv[i]);
     }
-    return strd::runDevicesCommand(devArgs);
+    return strd::runDevicesCommand(devArgs, strideRoot);
   }
 
   if (firstArg == "debug-config") {

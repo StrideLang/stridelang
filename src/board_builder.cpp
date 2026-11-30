@@ -863,6 +863,53 @@ std::string findCachedOpenOcd(const std::filesystem::path &rootDir) {
 // Reusable across any platform/board that declares upload.openocdTarget.
 // Locates OpenOCD in PATH / ToolManager / ~/.stride/tools/openocd, or downloads
 // the version specified by the board's upload.openocdUrl* properties.
+std::string findInstalledOpenOcd(const std::string &strideRoot) {
+  if (auto p = findTool("openocd", "OpenOCD", strideRoot); !p.empty()) {
+    return p;
+  }
+
+  const std::filesystem::path cacheDir = strideToolsCacheDir() / "openocd";
+  {
+    std::filesystem::path vsCodeRoot;
+    if (!findPicoVsCodeSdk(vsCodeRoot).empty()) {
+      if (auto p = findPicoVsCodeTool(vsCodeRoot, "openocd", "openocd");
+          !p.empty()) {
+        return p;
+      }
+    }
+  }
+  if (const char *picoSdkEnv = std::getenv("PICO_SDK_PATH");
+      picoSdkEnv && *picoSdkEnv) {
+    std::filesystem::path sdk(picoSdkEnv);
+    sdk = sdk.lexically_normal();
+    if (sdk.filename().empty() && sdk.has_parent_path()) {
+      sdk = sdk.parent_path();
+    }
+    std::filesystem::path root =
+        (sdk.filename() == "pico-sdk") ? sdk.parent_path() : sdk;
+    for (const auto &rel : {"openocd", "openocd/bin"}) {
+      if (auto p = findExecutableInDir(root / rel, "openocd"); !p.empty()) {
+        return p;
+      }
+    }
+  }
+  if (auto cached = findCachedOpenOcd(cacheDir); !cached.empty()) {
+    return cached;
+  }
+  return {};
+}
+
+std::string findInstalledPicotool(const std::string &strideRoot) {
+  std::filesystem::path vsCodeRoot;
+  if (!findPicoVsCodeSdk(vsCodeRoot).empty()) {
+    if (auto p = findPicoVsCodeTool(vsCodeRoot, "picotool", "picotool");
+        !p.empty()) {
+      return p;
+    }
+  }
+  return findTool("picotool", "Picotool", strideRoot);
+}
+
 std::string ensureOpenOcd(const ResolvedHardware &hw,
                           const BoardBuildOptions &opts,
                           const std::string &strideRoot, std::ostream &out,
@@ -1118,6 +1165,40 @@ bool flashPicoWithPicotool(const std::filesystem::path &uf2Path,
   return false;
 }
 
+// For a framework whose SDK starts the clocks: the compile definitions the
+// device's clockSequence gives (sdkDefine steps), as a CMake list
+// "XOSC_HZ=12000000;SYS_CLK_HZ=125000000;...". Empty without a clockTree.
+// The framework's runtime has no clock code, so register steps in the
+// sequence are an error: nothing would run them.
+static bool sdkClockDefinitions(const ResolvedHardware &hw,
+                                std::string &definitions, std::ostream &err) {
+  definitions.clear();
+  if (!hasClockTree(hw)) {
+    return true;
+  }
+  const auto tree = evaluateClockTree(hw);
+  if (!tree.ok) {
+    err << "stride: error: " << tree.error << "\n";
+    return false;
+  }
+  const auto plan = planClockStart(hw, tree);
+  if (!plan.ok) {
+    err << "stride: error: " << plan.error << "\n";
+    return false;
+  }
+  if (!plan.operations.empty()) {
+    err << "stride: error: " << hw.name()
+        << "'s clockSequence writes registers, but this framework's SDK "
+           "starts the clocks: give its settings as sdkDefine steps\n";
+    return false;
+  }
+  for (const auto &d : plan.definitions) {
+    definitions += (definitions.empty() ? "" : ";") + d.name + "=" +
+                   std::to_string(d.value);
+  }
+  return true;
+}
+
 bool buildAndUploadPicoFirmware(const BoardBuildOptions &opts,
                                 const BoardSpec &spec,
                                 const ResolvedHardware &hw,
@@ -1258,9 +1339,18 @@ bool buildAndUploadPicoFirmware(const BoardBuildOptions &opts,
       cacheText.assign((std::istreambuf_iterator<char>(cacheIn)),
                        std::istreambuf_iterator<char>());
     }
+    // The board the cache was last configured for, written only after a
+    // configure succeeded. Another board can be another chip (pico -> pico2
+    // is rp2040 -> rp2350), which pico-sdk refuses to reconfigure in place.
+    std::string cachedBoard;
+    if (std::ifstream boardIn(cmakeBuildDir / "stride_pico_board.txt");
+        boardIn) {
+      std::getline(boardIn, cachedBoard);
+    }
     if (cacheText.find("CMAKE_GENERATOR:INTERNAL=Ninja") == std::string::npos ||
         cacheText.find("PICO_SDK_PATH:PATH=" + picoSdkPath.generic_string()) ==
-            std::string::npos) {
+            std::string::npos ||
+        cachedBoard != picoBoard) {
       std::error_code rmEc;
       std::filesystem::remove_all(cmakeBuildDir, rmEc);
     }
@@ -1276,6 +1366,15 @@ bool buildAndUploadPicoFirmware(const BoardBuildOptions &opts,
       "-DSTRIDE_PROGRAM_OBJ=" + std::filesystem::absolute(progObj).string(),
       "-DSTRIDE_STRING_RUNTIME=" + std::filesystem::absolute(stringSrc).string(),
       "-DSTRIDE_JIT_INCLUDE_DIR=" + std::filesystem::absolute(rtDir).generic_string()};
+  // pico-sdk starts the clocks; the device's clockSequence says, as sdkDefine
+  // steps, which of its definitions carry the clock tree's settings.
+  {
+    std::string definitions;
+    if (!sdkClockDefinitions(hw, definitions, err)) {
+      return false;
+    }
+    configArgs.push_back("-DSTRIDE_CLOCK_DEFINITIONS=" + definitions);
+  }
   if (!ninjaExe.empty()) {
     configArgs.push_back("-G");
     configArgs.push_back("Ninja");
@@ -1300,9 +1399,14 @@ bool buildAndUploadPicoFirmware(const BoardBuildOptions &opts,
     }
   }
   if (runSubprocess(cmakeExe, configArgs, opts.verbose, out) != 0) {
+    // A failed configure can leave a cache that names the new board but
+    // keeps the old chip; start over next time.
+    std::error_code rmEc;
+    std::filesystem::remove(cmakeBuildDir / "stride_pico_board.txt", rmEc);
     err << "stride: error: pico-sdk CMake configure failed\n";
     return false;
   }
+  std::ofstream(cmakeBuildDir / "stride_pico_board.txt") << picoBoard;
 
   if (runSubprocess(cmakeExe, {"--build", cmakeBuildDir.string(), "--parallel"},
                     opts.verbose, out) != 0) {
@@ -1767,12 +1871,22 @@ bool buildBoardFirmware(const BoardBuildOptions &opts, std::ostream &out,
   const std::string triple = hw->stringProperty("triple");
   const std::string cpu = hw->stringProperty("cpu");
   const std::string ccFlags = hw->stringProperty("compilerFlags");
-  const int64_t clockHz = hw->intProperty("clock").value_or(0);
-  if (triple.empty() || cpu.empty() || clockHz <= 0) {
+  if (triple.empty() || cpu.empty()) {
     err << "stride: error: hardware '" << hw->name()
-        << "' is missing triple, cpu, or clock\n";
+        << "' is missing triple or cpu\n";
     return false;
   }
+  // The core clock (F_CPU on AVR) comes from the clock tree when the
+  // hardware has one; a device needs its board for the crystal.
+  const CoreClock core = coreClock(*hw);
+  if (!core.hz) {
+    err << "stride: error: " << core.error
+        << (core.needsBoard ? "; build for a board, which gives the crystal"
+                            : "")
+        << "\n";
+    return false;
+  }
+  const int64_t clockHz = *core.hz;
 
   const FrameworkRuntime frameworkRuntime = findFrameworkRuntime(
       strideRoot, spec.frameworkName, spec.frameworkVersion);
