@@ -8,10 +8,12 @@
 #include "stridec/driver.hpp"
 #include "stridec/board_builder.hpp"
 #include "stridec/stm32_board.hpp"
+#include "stride/stridegen/clocktree.hpp"
 #include "stride/stridegen/coderesolver.hpp"
 #include "stride/stridegen/hardwareresolver.hpp"
 #include "stride/stridejit/strideenvironment.hpp"
 #include "stride/utils/astfunctions.h"
+#include "stride/utils/astquery.h"
 
 namespace {
 
@@ -1333,6 +1335,84 @@ TEST_F(StridecDriverTest, Stm32BoardClocksAndConsoleFromData) {
   EXPECT_NE(error.find("USART9 is not in the device's peripherals"),
             std::string::npos)
       << error;
+
+  std::filesystem::remove_all(dir, ec);
+}
+
+// The clock tree (clockTree, clockSettings) gives the same frequencies as
+// the clocks and clockLimits records the build still uses, for every stock
+// STM32 board and for boards that change both the same way.
+TEST_F(StridecDriverTest, Stm32ClockTreeMatchesClocks) {
+  std::string strideRoot = strd::ASTFunctions::getDefaultStrideRoot();
+  std::error_code ec;
+  std::filesystem::path dir =
+      std::filesystem::temp_directory_path(ec) / "stride_stm32_clocktree_test";
+  std::filesystem::remove_all(dir, ec);
+  std::filesystem::create_directories(dir, ec);
+  auto rig = [&](const std::string &name, const std::string &base,
+                 const std::string &body) {
+    std::ofstream(dir / (name + ".stride"))
+        << "import " << base << "\nhardwareBoard " << name
+        << " { overlays: " << base << " " << body << " }\n";
+  };
+  rig("CrystalF4", "STM32F4Discovery",
+      "clocks: { source: \"hse\" pllM: 8 } "
+      "clockSettings: [clockSetting PllSource { select: Hse }, "
+      "clockSetting MainPll { refDivider: 8 }]");
+  rig("HalfAhbClock", "STM32F4Discovery",
+      "clocks: { ahbDivider: 2 } clock: 84000000 "
+      "clockSettings: [clockSetting Hclk { divide: 2 }]");
+  rig("CrystalF7", "STM32F746GDiscovery",
+      "clocks: { source: \"hse\" pllM: 25 } "
+      "clockSettings: [clockSetting PllSource { select: Hse }, "
+      "clockSetting MainPll { refDivider: 25 }]");
+  rig("HsiF7", "NucleoF767ZI",
+      "clocks: { pll: off } clock: 16000000 "
+      "clockSettings: [clockSetting Sysclk { select: Hsi }]");
+  rig("CrystalG0", "NucleoG0B1RE",
+      "clocks: { source: \"hse\" hseBypass: on pllN: 16 } "
+      "clockSettings: [clockSetting PllSource { select: Hse }, "
+      "clockSetting MainPll { multiplier: 16 }]");
+
+  strd::HardwareResolver resolver(strideRoot);
+  resolver.addSearchDirectory(dir.generic_string());
+  const std::vector<std::pair<std::string, std::string>> boards = {
+      {"STM32F4", "STM32F4Discovery"}, {"STM32F4", "CrystalF4"},
+      {"STM32F4", "HalfAhbClock"},     {"STM32F7", "STM32F746GDiscovery"},
+      {"STM32F7", "NucleoF767ZI"},     {"STM32F7", "SaturnM7"},
+      {"STM32F7", "CrystalF7"},        {"STM32F7", "HsiF7"},
+      {"STM32G0", "NucleoG0B1RE"},     {"STM32G0", "NucleoG0B1RENoStLink"},
+      {"STM32G0", "CrystalG0"}};
+  for (const auto &[platform, name] : boards) {
+    SCOPED_TRACE(name);
+    std::string error;
+    auto hw = resolver.resolve(platform, name, &error);
+    ASSERT_TRUE(hw.has_value()) << error;
+    strd::Stm32Board board;
+    ASSERT_TRUE(strd::resolveStm32Board(*hw, board, error)) << error;
+    auto tree = strd::evaluateClockTree(*hw);
+    ASSERT_TRUE(tree.ok) << tree.error;
+    const auto &c = board.clock;
+    const bool g0 = c.rcc == strd::Stm32Rcc::G0;
+    EXPECT_EQ(tree.hz("Sysclk"), c.sysclkHz);
+    EXPECT_EQ(tree.hz("Hclk"), c.hclkHz);
+    EXPECT_EQ(tree.coreHz, c.hclkHz);
+    EXPECT_EQ(tree.hz(g0 ? "Pclk" : "Pclk1"), c.pclk1Hz);
+    EXPECT_EQ(tree.hz(g0 ? "Pclk" : "Pclk2"), c.pclk2Hz);
+    if (c.pll) {
+      EXPECT_EQ(tree.node("MainPll")->referenceHz, c.vcoInHz);
+      EXPECT_EQ(tree.hz("MainPll"), c.vcoOutHz);
+      if (!g0) {
+        EXPECT_EQ(tree.hz("PllQ"), c.pllQHz);
+      }
+    }
+    // The tree selects HSE exactly when the clocks do.
+    const auto *source = tree.node("PllSource");
+    ASSERT_NE(source, nullptr);
+    const std::string picked = strd::ASTQuery::valueText(
+        hw->entry("clockSettings", "PllSource")->getPropertyValue("select"));
+    EXPECT_EQ(picked == "Hse", c.hse);
+  }
 
   std::filesystem::remove_all(dir, ec);
 }
