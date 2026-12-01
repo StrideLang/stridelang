@@ -5,6 +5,7 @@
 #include "stride/parser/platformnode.h"
 #include "stride/utils/astquery.h"
 #include "stride/utils/featureresolver.h"
+#include "stride/stridegen/componentregistry.hpp"
 #include "stride/stridegen/hardwareresolver.hpp"
 #include "stride/stridegen/stridesystem.hpp"
 #include "stride/stridegen/toolmanager.hpp"
@@ -59,10 +60,32 @@ struct FrameworkRuntime {
 FrameworkRuntime findFrameworkRuntime(const std::string &strideRoot,
                                       std::string name, std::string version) {
   FrameworkRuntime result;
+  std::vector<std::filesystem::path> searchRoots;
+  if (!strideRoot.empty()) {
+    searchRoots.emplace_back(strideRoot);
+  }
+  {
+    ComponentRegistry compReg;
+    ComponentDiscoveryOptions compOpts;
+    compOpts.strideRoot = strideRoot;
+    compReg.discover(compOpts, nullptr);
+    for (const auto &comp : compReg.frameworkComponents()) {
+      if (!comp.rootDir.empty()) {
+        searchRoots.emplace_back(comp.rootDir);
+      }
+    }
+  }
   std::set<std::string> visited;
   while (!name.empty() && visited.insert(name).second) {
-    const std::filesystem::path root =
+    std::filesystem::path root =
         std::filesystem::path(strideRoot) / "frameworks" / name / version;
+    for (const auto &sr : searchRoots) {
+      const auto cand = sr / "frameworks" / name / version;
+      if (std::filesystem::exists(cand)) {
+        root = cand;
+        break;
+      }
+    }
     if (result.dir.empty() &&
         std::filesystem::exists(root / "runtime" / "CMakeLists.txt")) {
       result.dir = root / "runtime";
@@ -324,6 +347,13 @@ bool inspectProgramBoard(const BoardBuildOptions &opts, BoardSpec &outSpec,
         // A board doesn't name its platform: the platform is the one that
         // lists the board's device in supportedDevices.
         HardwareResolver resolver(effectiveRoot);
+        {
+          ComponentRegistry compReg;
+          ComponentDiscoveryOptions compOpts;
+          compOpts.strideRoot = effectiveRoot;
+          compReg.discover(compOpts, nullptr);
+          resolver.addComponents(compReg);
+        }
         std::error_code dirEc;
         const auto programDir =
             std::filesystem::absolute(opts.inputFile, dirEc).parent_path();
@@ -600,8 +630,11 @@ std::string generateBoardHeader(const ResolvedHardware &hw,
       }
     }
 
-    std::string isrDeclsMacro;
-    std::string isrInitMacro;
+    struct IsrBinding {
+      std::string domName;
+      std::shared_ptr<DeclarationNode> domDecl;
+    };
+    std::map<std::string, std::vector<IsrBinding>> isrByVector;
     for (const auto &domDecl : isrDomains) {
       std::string domName = domDecl->getName();
       std::string isrVec;
@@ -645,28 +678,39 @@ std::string generateBoardHeader(const ResolvedHardware &hw,
       if (isrVec.empty()) {
         continue;
       }
+      isrByVector[isrVec].push_back({domName, domDecl});
+    }
 
+    std::string isrDeclsMacro;
+    std::string isrInitMacro;
+    for (const auto &[isrVec, bindings] : isrByVector) {
       std::string vecMacro = toUpper(isrVec);
-      ss << "#define STRIDE_ISR_" << vecMacro << " " << domName << "\n";
+      ss << "#define STRIDE_ISR_" << vecMacro << " " << bindings.front().domName << "\n";
 
-      isrDeclsMacro +=
-          "int32_t " + domName + "_init(void *state) __attribute__((weak)); \\\n";
-      isrDeclsMacro +=
-          "int32_t " + domName + "_process(void *state) __attribute__((weak)); \\\n";
-      isrDeclsMacro +=
-          "extern uint8_t __stride_" + domName + "_state[] __attribute__((weak)); \\\n";
-      isrDeclsMacro += "ISR(" + isrVec + ") { \\\n"
-                       "  if (" + domName + "_process) { \\\n"
-                       "    " + domName + "_process(__stride_" + domName + "_state); \\\n"
-                       "  } \\\n"
-                       "} \\\n";
+      for (const auto &b : bindings) {
+        isrDeclsMacro +=
+            "int32_t " + b.domName + "_init(void *state) __attribute__((weak)); \\\n";
+        isrDeclsMacro +=
+            "int32_t " + b.domName + "_process(void *state) __attribute__((weak)); \\\n";
+        isrDeclsMacro +=
+            "extern uint8_t __stride_" + b.domName + "_state[] __attribute__((weak)); \\\n";
+      }
+      isrDeclsMacro += "ISR(" + isrVec + ") { \\\n";
+      for (const auto &b : bindings) {
+        isrDeclsMacro += "  if (" + b.domName + "_process) { \\\n"
+                         "    " + b.domName + "_process(__stride_" + b.domName + "_state); \\\n"
+                         "  } \\\n";
+      }
+      isrDeclsMacro += "} \\\n";
 
-      isrInitMacro += "if (" + domName + "_init) { \\\n"
-                      "  " + domName + "_init(__stride_" + domName + "_state); \\\n"
-                      "} \\\n";
+      for (const auto &b : bindings) {
+        isrInitMacro += "if (" + b.domName + "_init) { \\\n"
+                        "  " + b.domName + "_init(__stride_" + b.domName + "_state); \\\n"
+                        "} \\\n";
+      }
       if (isrVec == "TIMER1_COMPA_vect") {
         int64_t rateHz = 8000;
-        if (auto rateProp = domDecl->getPropertyValue("rate")) {
+        if (auto rateProp = bindings.front().domDecl->getPropertyValue("rate")) {
           if (rateProp->getNodeType() == AST::Int ||
               rateProp->getNodeType() == AST::Real) {
             rateHz = static_cast<int64_t>(
@@ -690,6 +734,157 @@ std::string generateBoardHeader(const ResolvedHardware &hw,
     if (!isrInitMacro.empty()) {
       ss << "#define STRIDE_ISR_INIT \\\n" << isrInitMacro << "\n";
     }
+  }
+
+  return ss.str();
+}
+
+std::string generatePicoBoardHeader(const ResolvedHardware &hw,
+                                    std::string &errorMsg,
+                                    const ASTNode &resolvedTree) {
+  (void)errorMsg;
+  std::ostringstream ss;
+  ss << "/* Generated by stridec for Pico board " << hw.name() << " */\n";
+  ss << "#pragma once\n";
+
+  if (!resolvedTree) {
+    return ss.str();
+  }
+
+  auto stripQ = [](std::string n) {
+    size_t pos = n.rfind("::");
+    return pos != std::string::npos ? n.substr(pos + 2) : n;
+  };
+
+  struct PicoPinInfo {
+    int bit = -1;
+    std::string eventMask;
+  };
+  std::map<std::string, PicoPinInfo> gpioPins;
+  std::vector<std::shared_ptr<DeclarationNode>> isrDomains;
+
+  for (const auto &node : resolvedTree->getChildren()) {
+    if (!node || node->getNodeType() != AST::Declaration) {
+      continue;
+    }
+    auto decl = std::static_pointer_cast<DeclarationNode>(node);
+    const std::string &et = decl->getEntityType();
+    if (et == "gpioPin") {
+      int bit = -1;
+      if (auto bitProp = decl->getCompilerProperty("gpioPinBit");
+          bitProp && bitProp->getNodeType() == AST::Int) {
+        bit = static_cast<int>(
+            std::static_pointer_cast<ValueNode>(bitProp)->getIntValue());
+      } else {
+        std::string label;
+        if (auto pinProp = decl->getPropertyValue("pin")) {
+          label = stripQ(ASTQuery::getNodeName(pinProp));
+        }
+        auto bp = label.empty() ? std::optional<BoardPin>{} : hw.boardPin(label);
+        if (bp) {
+          bit = bp->bit;
+        }
+      }
+      if (bit < 0) {
+        continue;
+      }
+      std::string intr = "InterruptNone";
+      if (auto kindProp = decl->getCompilerProperty("gpioInterruptKind");
+          kindProp && kindProp->getNodeType() == AST::String) {
+        intr = std::static_pointer_cast<ValueNode>(kindProp)->getStringValue();
+      } else if (auto ip = decl->getPropertyValue("interrupt")) {
+        if (auto origin = ip->getCompilerProperty("resolvedFrom")) {
+          intr = stripQ(ASTQuery::getNodeName(origin));
+        } else {
+          intr = stripQ(ASTQuery::getNodeName(ip));
+        }
+      }
+      std::string mask;
+      if (intr == "InterruptRising") {
+        mask = "GPIO_IRQ_EDGE_RISE";
+      } else if (intr == "InterruptFalling") {
+        mask = "GPIO_IRQ_EDGE_FALL";
+      } else if (intr == "InterruptBothEdges") {
+        mask = "(GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL)";
+      } else if (intr == "InterruptLevelLow") {
+        mask = "GPIO_IRQ_LEVEL_LOW";
+      } else if (intr == "InterruptLevelHigh") {
+        mask = "GPIO_IRQ_LEVEL_HIGH";
+      }
+      if (!mask.empty()) {
+        gpioPins[decl->getName()] = {bit, mask};
+      }
+    } else if (et == "_domainDefinition" || et == "gameDefinition") {
+      auto execProp = decl->getPropertyValue("execution");
+      if (execProp &&
+          (stripQ(ASTQuery::getNodeName(execProp)) == "ExecutionInterrupt" ||
+           (execProp->getCompilerProperty("resolvedFrom") &&
+            stripQ(ASTQuery::getNodeName(
+                execProp->getCompilerProperty("resolvedFrom"))) ==
+                "ExecutionInterrupt") ||
+           (execProp->getNodeType() == AST::Int &&
+            std::static_pointer_cast<ValueNode>(execProp)->getIntValue() ==
+                1))) {
+        isrDomains.push_back(decl);
+      }
+    }
+  }
+
+  std::string declsMacro;
+  std::string loadMacro;
+  std::string initMacro;
+  std::string gpioDispatchMacro;
+
+  for (const auto &domDecl : isrDomains) {
+    std::string domName = domDecl->getName();
+    std::string trigName;
+    if (auto trigProp = domDecl->getPropertyValue("trigger")) {
+      trigName = stripQ(ASTQuery::getNodeName(trigProp));
+    }
+    auto pIt = gpioPins.find(trigName);
+    if (pIt == gpioPins.end()) {
+      continue;
+    }
+
+    const int pinBit = pIt->second.bit;
+    ss << "#define STRIDE_PICO_ISR_PIN_" << pinBit << " " << domName << "\n";
+
+    declsMacro += "void " + domName + "_load(void) __attribute__((weak)); \\\n";
+    declsMacro += "int32_t " + domName + "_init(void *state) __attribute__((weak)); \\\n";
+    declsMacro += "int32_t " + domName + "_process(void *state) __attribute__((weak)); \\\n";
+    declsMacro += "extern uint8_t __stride_" + domName + "_state[] __attribute__((weak)); \\\n";
+
+    loadMacro += "if (" + domName + "_load) { \\\n  " + domName + "_load(); \\\n} \\\n";
+    initMacro += "if (" + domName + "_init) { \\\n  " + domName + "_init(__stride_" + domName + "_state); \\\n} \\\n";
+
+    if (auto prioProp = domDecl->getPropertyValue("priority");
+        prioProp && prioProp->getNodeType() == AST::Int) {
+      int64_t prio = std::static_pointer_cast<ValueNode>(prioProp)->getIntValue();
+      if (prio >= 0 && prio <= 255) {
+        initMacro += "irq_set_priority(IO_IRQ_BANK0, (uint8_t)" +
+                     std::to_string(prio) + "); \\\n";
+      }
+    }
+    initMacro += "gpio_set_irq_enabled_with_callback(" + std::to_string(pinBit) +
+                 "u, " + pIt->second.eventMask +
+                 ", true, &stride_pico_gpio_irq_callback); \\\n";
+
+    gpioDispatchMacro += "if (gpio == " + std::to_string(pinBit) + "u && " +
+                         domName + "_process) { \\\n  " + domName +
+                         "_process(__stride_" + domName + "_state); \\\n} \\\n";
+  }
+
+  if (!declsMacro.empty()) {
+    ss << "#define STRIDE_PICO_ISR_DECLARATIONS \\\n" << declsMacro << "\n";
+  }
+  if (!loadMacro.empty()) {
+    ss << "#define STRIDE_PICO_ISR_LOAD \\\n" << loadMacro << "\n";
+  }
+  if (!initMacro.empty()) {
+    ss << "#define STRIDE_PICO_ISR_INIT \\\n" << initMacro << "\n";
+  }
+  if (!gpioDispatchMacro.empty()) {
+    ss << "#define STRIDE_PICO_GPIO_ISR_DISPATCH \\\n" << gpioDispatchMacro << "\n";
   }
 
   return ss.str();
@@ -1207,6 +1402,7 @@ bool buildAndUploadPicoFirmware(const BoardBuildOptions &opts,
                                 const std::filesystem::path &progObj,
                                 const std::filesystem::path &outPath,
                                 const std::filesystem::path &elfPath,
+                                const ASTNode &compiledTree,
                                 std::ostream &out, std::ostream &err) {
 
   const std::string picoBoard =
@@ -1366,6 +1562,19 @@ bool buildAndUploadPicoFirmware(const BoardBuildOptions &opts,
       "-DSTRIDE_PROGRAM_OBJ=" + std::filesystem::absolute(progObj).string(),
       "-DSTRIDE_STRING_RUNTIME=" + std::filesystem::absolute(stringSrc).string(),
       "-DSTRIDE_JIT_INCLUDE_DIR=" + std::filesystem::absolute(rtDir).generic_string()};
+  {
+    std::string picoHeaderErr;
+    std::string picoHeader = generatePicoBoardHeader(hw, picoHeaderErr, compiledTree);
+    std::filesystem::path picoHeaderPath = workDir / "stride_pico_board.h";
+    std::ofstream ph(picoHeaderPath, std::ios::binary);
+    if (!ph) {
+      err << "stride: error: failed to write " << picoHeaderPath.string() << "\n";
+      return false;
+    }
+    ph << picoHeader;
+    configArgs.push_back("-DSTRIDE_BOARD_HEADER=" +
+                         std::filesystem::absolute(picoHeaderPath).generic_string());
+  }
   // pico-sdk starts the clocks; the device's clockSequence says, as sdkDefine
   // steps, which of its definitions carry the clock tree's settings.
   {
@@ -1853,6 +2062,13 @@ bool buildBoardFirmware(const BoardBuildOptions &opts, std::ostream &out,
   }
 
   HardwareResolver resolver(strideRoot);
+  {
+    ComponentRegistry compReg;
+    ComponentDiscoveryOptions compOpts;
+    compOpts.strideRoot = strideRoot;
+    compReg.discover(compOpts, nullptr);
+    resolver.addComponents(compReg);
+  }
   // A project's own board (a hardware file next to the program) comes first
   {
     std::error_code pathErr;
@@ -1984,6 +2200,7 @@ bool buildBoardFirmware(const BoardBuildOptions &opts, std::ostream &out,
   }
 
   ASTNode compiledTree;
+  std::vector<std::string> componentAotArchives;
   {
     StrideEnvironment env(strideRoot);
     for (const auto &inc : opts.includeDirs) {
@@ -2043,6 +2260,20 @@ bool buildBoardFirmware(const BoardBuildOptions &opts, std::ostream &out,
       err << "stride: error: failed to emit object file\n";
       return false;
     }
+    std::error_code aotEc;
+    for (const auto &comp : env.activeComponents()) {
+      if (!comp.native) continue;
+      for (const auto &nt : comp.nativeTargets) {
+        bool matchesTriple = nt.triple.empty() || nt.triple == triple;
+        bool matchesMcu = nt.mcu.empty() || nt.mcu == cpu;
+        if (matchesTriple && matchesMcu && !nt.aotPath.empty()) {
+          std::filesystem::path libPath = std::filesystem::path(comp.rootDir) / nt.aotPath;
+          if (std::filesystem::exists(libPath, aotEc)) {
+            componentAotArchives.push_back(libPath.generic_string());
+          }
+        }
+      }
+    }
   }
 
   if (hasCmakeRuntime) {
@@ -2052,7 +2283,8 @@ bool buildBoardFirmware(const BoardBuildOptions &opts, std::ostream &out,
                                          out, err);
     }
     return buildAndUploadPicoFirmware(opts, spec, *hw, strideRoot, workDir,
-                                      progObj, outPath, elfPath, out, err);
+                                      progObj, outPath, elfPath, compiledTree,
+                                      out, err);
   }
 
   // 3. Generate stride_board.h and compile C runtime.
@@ -2098,6 +2330,9 @@ bool buildBoardFirmware(const BoardBuildOptions &opts, std::ostream &out,
   // JIT uses, embedded in stridec so it always matches this compiler. The
   // linker keeps only the functions the program calls.
   std::vector<std::string> linkInputs = {progObj.string(), runtimeObj.string()};
+  for (const auto &aotLib : componentAotArchives) {
+    linkInputs.push_back(aotLib);
+  }
 #ifdef STRIDEC_EMBEDDED_RUNTIME
   {
     const std::filesystem::path rtDir = workDir / "stride_rt";

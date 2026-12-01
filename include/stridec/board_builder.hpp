@@ -81,6 +81,11 @@ std::string generateBoardHeader(const ResolvedHardware &hw,
                                 std::string &errorMsg,
                                 const ASTNode &resolvedTree = nullptr);
 
+// Generates stride_pico_board.h contents for a Pico (RP2040/RP2350) board.
+std::string generatePicoBoardHeader(const ResolvedHardware &hw,
+                                    std::string &errorMsg,
+                                    const ASTNode &resolvedTree = nullptr);
+
 // Locates an AVR toolchain executable (e.g. "avr-gcc", "avr-objcopy",
 // "avr-size", "avrdude") in PATH, ToolManager configs, or Arduino15 tools.
 std::string findAvrTool(const std::string &toolName,
