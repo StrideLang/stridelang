@@ -44,6 +44,7 @@ void printUsage(const std::string &prog) {
       << "  system upgrade [dir] [ver]    Upgrade 'use <System> version' in files within a folder\n"
       << "  component <subcommand>        Manage external Stride components (list, check, init, pack, verify, install, uninstall)\n"
       << "  tool list                     List local hardware and tool templates\n"
+      << "  env <subcommand>              Manage virtual Stride environments (create, activate, deactivate, status)\n"
       << "  tool generate                 Generate all local hardware/tool configurations\n"
       << "  doctor                        Verify environment, STRIDEROOT, and dependencies\n"
       << "  setup vscode                  Install or update the bundled Stride VS Code extension\n\n"
@@ -52,6 +53,188 @@ void printUsage(const std::string &prog) {
       << "  -v, --version                 Display version and active STRIDEROOT\n\n"
       << "Run '" << prog << " compile --help', '" << prog << " build --help' or '" << prog
       << " flash --help' for command-specific options.\n";
+}
+
+int handleEnvCommand(const std::vector<std::string> &args, const std::string &strideRoot) {
+  std::string sub = args.empty() ? "status" : args[0];
+
+  auto detectShell = [&](const std::vector<std::string> &a) -> std::string {
+    for (size_t i = 1; i < a.size(); ++i) {
+      if (a[i] == "--shell" && i + 1 < a.size()) {
+        return a[i + 1];
+      }
+      if (a[i].rfind("--shell=", 0) == 0) {
+        return a[i].substr(8);
+      }
+    }
+#if defined(_WIN32)
+    return "pwsh";
+#else
+    if (const char *sh = std::getenv("SHELL")) {
+      std::string s(sh);
+      if (s.find("fish") != std::string::npos) return "fish";
+    }
+    return "bash";
+#endif
+  };
+
+  if (sub == "create") {
+    std::string dirArg = ".stride_env";
+    bool isolated = true;
+    for (size_t i = 1; i < args.size(); ++i) {
+      if (args[i] == "--no-isolate") isolated = false;
+      else if (!args[i].empty() && args[i][0] != '-') dirArg = args[i];
+    }
+    std::error_code ec;
+    std::filesystem::path envPath = std::filesystem::weakly_canonical(
+        std::filesystem::absolute(dirArg, ec), ec);
+    if (ec || envPath.empty()) {
+      envPath = std::filesystem::path(dirArg);
+    }
+    std::filesystem::create_directories(envPath / "components", ec);
+    std::filesystem::create_directories(envPath / "trusted_keys", ec);
+    std::filesystem::create_directories(envPath / ".strdcache", ec);
+    if (ec) {
+      std::cerr << "stride env create: failed to create directories: " << ec.message() << "\n";
+      return 1;
+    }
+    std::ofstream out(envPath / "Env.stride", std::ios::trunc);
+    if (!out) {
+      std::cerr << "stride env create: failed to write Env.stride\n";
+      return 1;
+    }
+    out << "strideEnvironment Env {\n"
+        << "    isolated: " << (isolated ? "on" : "off") << "\n"
+        << "}\n";
+    std::cout << "Created Stride virtual environment at: " << envPath.string()
+              << " (isolated: " << (isolated ? "on" : "off") << ")\n"
+              << "Activate it in your shell:\n"
+              << "  PowerShell: Invoke-Expression (& stride env activate \"" << envPath.string() << "\")\n"
+              << "  Bash/Zsh:   eval \"$(stride env activate \"" << envPath.string() << "\")\"\n";
+    return 0;
+  }
+
+  if (sub == "activate") {
+    std::string dirArg;
+    bool noPrompt = false;
+    for (size_t i = 1; i < args.size(); ++i) {
+      if (args[i] == "--shell" && i + 1 < args.size()) {
+        ++i;
+      } else if (args[i].rfind("--shell=", 0) == 0) {
+        continue;
+      } else if (args[i] == "--no-prompt") {
+        noPrompt = true;
+      } else if (!args[i].empty() && args[i][0] != '-') {
+        dirArg = args[i];
+      }
+    }
+    std::string resolvedDir;
+    if (!dirArg.empty()) {
+      resolvedDir = dirArg;
+    } else {
+      resolvedDir = strd::ComponentRegistry::findLocalEnvironmentDir({});
+      if (resolvedDir.empty()) {
+        resolvedDir = ".stride_env";
+      }
+    }
+    std::error_code ec;
+    std::filesystem::path envPath = std::filesystem::weakly_canonical(
+        std::filesystem::absolute(resolvedDir, ec), ec);
+    if (!std::filesystem::exists(envPath, ec) || !std::filesystem::is_directory(envPath, ec)) {
+      std::cerr << "stride env activate: environment directory not found: "
+                << resolvedDir << "\n"
+                << "Run 'stride env create' first.\n";
+      return 1;
+    }
+    std::string envLabel = envPath.filename().string();
+    if (envLabel == ".stride_env" && !envPath.parent_path().filename().empty()) {
+      envLabel = envPath.parent_path().filename().string();
+    }
+    std::string shell = detectShell(args);
+    std::string envStr = envPath.generic_string();
+    if (shell == "pwsh" || shell == "powershell") {
+      std::cout << "$env:STRIDE_ENV = \"" << envStr << "\"\n";
+      if (!noPrompt) {
+        std::cout << "if (-not (Test-Path Function:\\_stride_old_prompt)) { "
+                     "if (Test-Path Function:\\prompt) { "
+                     "Copy-Item Function:\\prompt Function:\\_stride_old_prompt } }\n"
+                  << "function global:prompt { \"(" << envLabel
+                  << ") \" + $(if (Test-Path Function:\\_stride_old_prompt) { _stride_old_prompt } "
+                     "else { \"PS $($executionContext.SessionState.Path.CurrentLocation)> \" }) }\n";
+      }
+    } else if (shell == "cmd") {
+      std::cout << "set STRIDE_ENV=" << envPath.string() << "\n";
+      if (!noPrompt) {
+        std::cout << "if not defined _STRIDE_OLD_PROMPT set \"_STRIDE_OLD_PROMPT=%PROMPT%\"\n"
+                  << "if defined _STRIDE_OLD_PROMPT (set \"PROMPT=(" << envLabel
+                  << ") %_STRIDE_OLD_PROMPT%\") else (set \"PROMPT=(" << envLabel
+                  << ") $P$G\")\n";
+      }
+    } else if (shell == "fish") {
+      std::cout << "set -gx STRIDE_ENV \"" << envStr << "\"\n";
+      if (!noPrompt) {
+        std::cout << "if not functions -q _stride_old_fish_prompt; "
+                     "functions -c fish_prompt _stride_old_fish_prompt; end\n"
+                  << "function fish_prompt; echo -n \"(" << envLabel
+                  << ") \"; _stride_old_fish_prompt; end\n";
+      }
+    } else {
+      std::cout << "export STRIDE_ENV=\"" << envStr << "\"\n";
+      if (!noPrompt) {
+        std::cout << "if [ -z \"${_STRIDE_OLD_PS1+x}\" ]; then _STRIDE_OLD_PS1=\"$PS1\"; fi\n"
+                  << "PS1=\"(" << envLabel << ") $_STRIDE_OLD_PS1\"\n";
+      }
+    }
+    return 0;
+  }
+
+  if (sub == "deactivate") {
+    std::string shell = detectShell(args);
+    if (shell == "pwsh" || shell == "powershell") {
+      std::cout << "Remove-Item Env:STRIDE_ENV -ErrorAction SilentlyContinue\n"
+                << "if (Test-Path Function:\\_stride_old_prompt) { "
+                   "Copy-Item Function:\\_stride_old_prompt Function:\\prompt -Force; "
+                   "Remove-Item Function:\\_stride_old_prompt }\n";
+    } else if (shell == "cmd") {
+      std::cout << "set STRIDE_ENV=\n"
+                << "if defined _STRIDE_OLD_PROMPT (set \"PROMPT=%_STRIDE_OLD_PROMPT%\" & set _STRIDE_OLD_PROMPT=)\n";
+    } else if (shell == "fish") {
+      std::cout << "set -e STRIDE_ENV\n"
+                << "if functions -q _stride_old_fish_prompt; "
+                   "functions -c _stride_old_fish_prompt fish_prompt; "
+                   "functions -e _stride_old_fish_prompt; end\n";
+    } else {
+      std::cout << "unset STRIDE_ENV\n"
+                << "if [ -n \"${_STRIDE_OLD_PS1+x}\" ]; then "
+                   "PS1=\"$_STRIDE_OLD_PS1\"; unset _STRIDE_OLD_PS1; fi\n";
+    }
+    return 0;
+  }
+
+  if (sub == "status" || sub == "info") {
+    strd::ComponentRegistry reg;
+    strd::ComponentDiscoveryOptions opts;
+    opts.strideRoot = strideRoot;
+    std::vector<std::string> errs;
+    reg.discover(opts, &errs);
+    if (!reg.activeEnvironment()) {
+      std::cout << "No active Stride virtual environment (using global/STRIDEROOT).\n";
+      return 0;
+    }
+    const auto &env = *reg.activeEnvironment();
+    std::cout << "Active Stride Environment: " << env.envRoot << "\n"
+              << "  isolated: " << (env.isolated ? "on" : "off") << "\n"
+              << "  components (" << reg.allComponents().size() << "):\n";
+    for (const auto &c : reg.allComponents()) {
+      std::cout << "    - " << c.name << " (" << c.version << ") ["
+                << strd::componentKindName(c.kind) << "]\n";
+    }
+    return 0;
+  }
+
+  std::cerr << "Unknown env subcommand '" << sub
+            << "'. Use create, activate, deactivate, or status.\n";
+  return 1;
 }
 
 int handleComponentCommand(const std::vector<std::string> &args, const std::string &strideRoot) {
@@ -583,6 +766,14 @@ int main(int argc, char *argv[]) {
       compArgs.push_back(argv[i]);
     }
     return handleComponentCommand(compArgs, strideRoot);
+  }
+
+  if (firstArg == "env") {
+    std::vector<std::string> envArgs;
+    for (int i = 2; i < argc; ++i) {
+      envArgs.push_back(argv[i]);
+    }
+    return handleEnvCommand(envArgs, strideRoot);
   }
 
   if (firstArg == "doctor") {
