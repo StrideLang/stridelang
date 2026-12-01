@@ -1,6 +1,75 @@
-"""Implementation of stride_cc_library and stride_library Starlark rules."""
+"""Implementation of stride_cc_library, stride_library, and stride_component Starlark rules."""
 
 load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cpp_toolchain")
+
+StrideComponentInfo = provider(
+    doc = "Metadata and sandbox inputs for an external Stride component.",
+    fields = {
+        "component_dirs": "depset of root directories containing Component.stride",
+        "transitive_files": "depset of all manifest, .stride source, and hardware files",
+    },
+)
+
+def _stride_component_impl(ctx):
+    manifest = ctx.file.manifest
+    direct_files = [manifest] + ctx.files.srcs + ctx.files.hardware
+    transitive_files = [
+        dep[StrideComponentInfo].transitive_files
+        for dep in ctx.attr.deps
+        if StrideComponentInfo in dep
+    ]
+    transitive_dirs = [
+        dep[StrideComponentInfo].component_dirs
+        for dep in ctx.attr.deps
+        if StrideComponentInfo in dep
+    ]
+
+    info = StrideComponentInfo(
+        component_dirs = depset([manifest.dirname], transitive = transitive_dirs),
+        transitive_files = depset(direct_files, transitive = transitive_files),
+    )
+
+    providers = [
+        DefaultInfo(files = info.transitive_files),
+        info,
+    ]
+    cc_infos = [dep[CcInfo] for dep in ctx.attr.native_libs if CcInfo in dep] + [
+        dep[CcInfo] for dep in ctx.attr.deps if CcInfo in dep
+    ]
+    if cc_infos:
+        providers.append(cc_common.merge_cc_infos(cc_infos = cc_infos))
+    return providers
+
+stride_component = rule(
+    implementation = _stride_component_impl,
+    attrs = {
+        "manifest": attr.label(
+            doc = "The Component.stride manifest file at the root of the component.",
+            allow_single_file = ["Component.stride"],
+            mandatory = True,
+        ),
+        "srcs": attr.label_list(
+            doc = "All .stride source files belonging to this component.",
+            allow_files = [".stride"],
+            default = [],
+        ),
+        "hardware": attr.label_list(
+            doc = "All hardware/platform/framework/system .stride files in this component.",
+            allow_files = [".stride"],
+            default = [],
+        ),
+        "native_libs": attr.label_list(
+            doc = "Optional native C/C++ libraries (CcInfo) linked when this component is used.",
+            providers = [CcInfo],
+            default = [],
+        ),
+        "deps": attr.label_list(
+            doc = "Transitive Stride component or C/C++ dependencies.",
+            default = [],
+        ),
+    },
+    doc = "Declares a hermetic Stride component for consumption by stride_cc_library.",
+)
 
 def _deduce_target_args(ctx, cc_toolchain):
     """Automatically deduces target triple and CPU from the active C++ toolchain."""
@@ -59,7 +128,7 @@ def _stride_cc_library_impl(ctx):
         config_args.extend(["-O3", "--build-type=Release"])
     elif compilation_mode == "fastbuild":
         config_args.extend(["-O2", "--build-type=RelWithDebInfo"])
-    
+
     # Declare single unified output object file and header file
     obj_file = ctx.actions.declare_file(ctx.label.name + "_gen/" + ctx.label.name + ".o")
     hdr_file = ctx.actions.declare_file(ctx.label.name + "_gen/include/" + ctx.label.name + ".h")
@@ -69,9 +138,24 @@ def _stride_cc_library_impl(ctx):
     args.add_all(ctx.files.srcs)
     args.add("-o", obj_file)
     args.add("--emit-header=" + hdr_file.path)
-    
+
     if ctx.attr.emit_all_functions:
         args.add("--emit-all-functions")
+
+    # Forward declared Stride components hermetically (disable host discovery inside Bazel sandbox)
+    component_dirs = depset(
+        transitive = [c[StrideComponentInfo].component_dirs for c in ctx.attr.components],
+    )
+    component_files = depset(
+        transitive = [c[StrideComponentInfo].transitive_files for c in ctx.attr.components],
+    )
+    if ctx.attr.components:
+        args.add("--no-external-libs")
+        for comp_dir in component_dirs.to_list():
+            args.add("--component=" + comp_dir)
+
+    for feat in ctx.attr.stride_features:
+        args.add("-D" + feat)
 
     args.add_all(target_args)
     args.add_all(default_copts)
@@ -82,13 +166,14 @@ def _stride_cc_library_impl(ctx):
     for inc in ctx.attr.includes:
         args.add("-I" + inc)
 
+    action_inputs = depset(ctx.files.srcs, transitive = [component_files])
     ctx.actions.run(
         mnemonic = "StrideCompile",
         progress_message = "Compiling Stride library %s (%d files) -> %s" % (
             ctx.label.name, len(ctx.files.srcs), obj_file.basename
         ),
         executable = stridec,
-        inputs = ctx.files.srcs,
+        inputs = action_inputs,
         outputs = [obj_file, hdr_file],
         arguments = [args],
         env = {},
@@ -135,8 +220,10 @@ def _stride_cc_library_impl(ctx):
         linking_context = linking_context,
     )
 
-    # Merge with any dependent CcInfo
-    dep_cc_infos = [dep[CcInfo] for dep in ctx.attr.deps if CcInfo in dep]
+    # Merge with any dependent CcInfo (from deps and stride_component native_libs)
+    dep_cc_infos = [dep[CcInfo] for dep in ctx.attr.deps if CcInfo in dep] + [
+        comp[CcInfo] for comp in ctx.attr.components if CcInfo in comp
+    ]
     merged_cc_info = cc_common.merge_cc_infos(cc_infos = [cc_info] + dep_cc_infos)
 
     return [
@@ -154,6 +241,15 @@ stride_cc_library = rule(
             doc = "List of .stride source files to compile into the library.",
             allow_files = [".stride"],
             mandatory = True,
+        ),
+        "components": attr.label_list(
+            doc = "List of stride_component targets to mount hermetically during compilation.",
+            providers = [StrideComponentInfo],
+            default = [],
+        ),
+        "stride_features": attr.string_list(
+            doc = "Stride feature flags passed to stridec as -D<feature>.",
+            default = [],
         ),
         "emit_all_functions": attr.bool(
             doc = "Forces code generation for all root-level standalone functions and modules.",

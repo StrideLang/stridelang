@@ -40,17 +40,14 @@ bool resolveClock(const ResolvedHardware &hw, Stm32Clocks &clock,
                         "the core runs from (coreClock: Hclk)";
     return false;
   }
-  clock.coreHz = *clock.tree.coreHz;
-  // `clock` is what the program is told the core runs at; it must be the
-  // clock the runtime really sets up.
-  auto declared = hw.intProperty("clock");
-  if (!declared || *declared != clock.coreHz) {
-    error = hw.name() + ": clock is " +
-            (declared ? hz(*declared) : std::string("missing")) +
-            " but its clockTree makes " + clock.tree.coreClock + " " +
-            hz(clock.coreHz) + "; set clock: " + std::to_string(clock.coreHz);
+  // The core clock every pass and backend uses; a layer that states `clock`
+  // must agree with the tree.
+  const CoreClock core = coreClock(hw);
+  if (!core.hz) {
+    error = core.error;
     return false;
   }
+  clock.coreHz = *core.hz;
   if (!hw.hasProperty("clockSequence")) {
     error = hw.name() + " has no clockSequence: its device must say how the "
                         "runtime starts its clocks";

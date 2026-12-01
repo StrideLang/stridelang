@@ -15,6 +15,7 @@ Imported Targets:
 Commands Provided:
   stride_target_sources       - Compiles .stride sources to .o + .h and attaches to target
   stride_add_library          - Creates a static or object library from .stride sources
+  stride_get_path             - Queries Stride ToolManager for a registered SDK/tool path
 #]=======================================================================]
 
 # 1. Check if stride / stridec target exists in current CMake build tree

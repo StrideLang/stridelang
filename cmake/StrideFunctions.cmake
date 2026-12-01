@@ -63,8 +63,44 @@ macro(_stride_get_compiler_args OUT_VAR)
     endif()
 endmacro()
 
+#[=======================================================================[.rst:
+stride_get_path(<OUT_VAR> <PATH_NAME> [REQUIRED])
+Queries Stride's ToolManager ('stride tool path <PATH_NAME>') for a registered
+external SDK or toolchain path (e.g., STM32F7FirmwareRoot, FreeRTOSKernelRoot).
+#]=======================================================================]
+function(stride_get_path OUT_VAR PATH_NAME)
+    cmake_parse_arguments(ARG "REQUIRED" "" "" ${ARGN})
+    if(DEFINED STRIDE_CLI_BIN)
+        set(_STRIDE_CLI "${STRIDE_CLI_BIN}")
+    else()
+        find_program(_STRIDE_CLI stride)
+    endif()
+    if(NOT _STRIDE_CLI)
+        if(ARG_REQUIRED)
+            message(FATAL_ERROR "stride_get_path(${PATH_NAME}): 'stride' CLI not found in PATH or STRIDE_CLI_BIN.")
+        endif()
+        set(${OUT_VAR} "" PARENT_SCOPE)
+        return()
+    endif()
+    execute_process(
+        COMMAND "${_STRIDE_CLI}" tool path "${PATH_NAME}"
+        OUTPUT_VARIABLE _STRIDE_RESOLVED_PATH
+        RESULT_VARIABLE _STRIDE_PATH_RC
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+    )
+    if(NOT _STRIDE_PATH_RC EQUAL 0 OR NOT _STRIDE_RESOLVED_PATH)
+        if(ARG_REQUIRED)
+            message(FATAL_ERROR "stride_get_path(${PATH_NAME}): path not configured. Run 'stride tool set ${PATH_NAME} <dir>' or 'stride tool install ${PATH_NAME}'.")
+        endif()
+        set(${OUT_VAR} "" PARENT_SCOPE)
+        return()
+    endif()
+    set(${OUT_VAR} "${_STRIDE_RESOLVED_PATH}" PARENT_SCOPE)
+endfunction()
+
 function(stride_target_sources TARGET VISIBILITY)
-    cmake_parse_arguments(STRIDE_ARG "NO_DEFAULT_LIBS" "" "LINK_LIBRARIES;PLATFORM_LIBS" ${ARGN})
+    cmake_parse_arguments(STRIDE_ARG "NO_DEFAULT_LIBS;NO_DEPFILE" "ENV_DIR" "LINK_LIBRARIES;PLATFORM_LIBS;COMPONENTS;LIB_PATHS;FEATURES" ${ARGN})
     set(SOURCES ${STRIDE_ARG_UNPARSED_ARGUMENTS})
     if(NOT SOURCES)
         message(FATAL_ERROR "stride_target_sources requires at least one .stride source file.")
@@ -93,6 +129,19 @@ function(stride_target_sources TARGET VISIBILITY)
 
     _stride_get_compiler_args(COMPILER_ARGS)
 
+    foreach(_COMP IN LISTS STRIDE_ARG_COMPONENTS)
+        list(APPEND COMPILER_ARGS "--component=${_COMP}")
+    endforeach()
+    foreach(_LP IN LISTS STRIDE_ARG_LIB_PATHS)
+        list(APPEND COMPILER_ARGS "-L" "${_LP}")
+    endforeach()
+    foreach(_FEAT IN LISTS STRIDE_ARG_FEATURES)
+        list(APPEND COMPILER_ARGS "-D${_FEAT}")
+    endforeach()
+    if(STRIDE_ARG_ENV_DIR)
+        list(APPEND COMPILER_ARGS "--env=${STRIDE_ARG_ENV_DIR}")
+    endif()
+
     set(SRC_PATHS "")
     foreach(STRIDE_SRC IN LISTS SOURCES)
         get_filename_component(SRC_PATH "${STRIDE_SRC}" ABSOLUTE)
@@ -109,6 +158,18 @@ function(stride_target_sources TARGET VISIBILITY)
 
     set(OUT_OBJ "${GEN_DIR}/${TARGET}${OBJ_EXT}")
     set(OUT_HDR "${GEN_INC_DIR}/${SRC_BASE}.h")
+    set(OUT_DEP "${GEN_DIR}/${TARGET}.d")
+
+    set(DEPFILE_ARGS "")
+    set(DEPFILE_CMAKE_ARG "")
+    if(NOT STRIDE_ARG_NO_DEPFILE AND (CMAKE_GENERATOR MATCHES "Ninja" OR CMAKE_GENERATOR MATCHES "Makefiles"))
+        if(POLICY CMP0116)
+            cmake_policy(PUSH)
+            cmake_policy(SET CMP0116 NEW)
+        endif()
+        list(APPEND DEPFILE_ARGS "-MD" "-MF" "${OUT_DEP}")
+        set(DEPFILE_CMAKE_ARG DEPFILE "${OUT_DEP}")
+    endif()
 
     set(ALL_OUT_HDRS "${OUT_HDR}")
     set(POST_COMMANDS "")
@@ -123,13 +184,18 @@ function(stride_target_sources TARGET VISIBILITY)
                 -c ${SRC_PATHS}
                 -o "${OUT_OBJ}"
                 --emit-header "${OUT_HDR}"
+                ${DEPFILE_ARGS}
                 ${COMPILER_ARGS}
         ${POST_COMMANDS}
         DEPENDS ${SRC_PATHS} ${STRIDE_COMPILER_DEP}
+        ${DEPFILE_CMAKE_ARG}
         COMMENT "Compiling Stride sources -> ${TARGET}${OBJ_EXT} / ${SRC_BASE}.h"
         COMMAND_EXPAND_LISTS
         VERBATIM
     )
+    if(DEPFILE_CMAKE_ARG AND POLICY CMP0116)
+        cmake_policy(POP)
+    endif()
 
     # Link generated unified object file directly and expose generated header directory
     target_sources(${TARGET} ${VISIBILITY} "${OUT_OBJ}")
@@ -245,7 +311,7 @@ function(stride_add_arduino_library LIB_NAME)
 endfunction()
 
 function(stride_add_library LIB_NAME)
-    cmake_parse_arguments(ARG "STATIC;OBJECT;ARDUINO;NO_DEFAULT_LIBS" "OUTPUT_DIR;AUTHOR;VERSION;ARCH;DOMAIN" "LINK_LIBRARIES;PLATFORM_LIBS;MCUS" ${ARGN})
+    cmake_parse_arguments(ARG "STATIC;OBJECT;ARDUINO;NO_DEFAULT_LIBS;NO_DEPFILE" "OUTPUT_DIR;AUTHOR;VERSION;ARCH;DOMAIN;ENV_DIR" "LINK_LIBRARIES;PLATFORM_LIBS;MCUS;COMPONENTS;LIB_PATHS;FEATURES" ${ARGN})
     if(ARG_ARDUINO)
         stride_add_arduino_library(${LIB_NAME} ${ARGN})
         return()
@@ -284,6 +350,19 @@ function(stride_add_library LIB_NAME)
 
     _stride_get_compiler_args(COMPILER_ARGS)
 
+    foreach(_COMP IN LISTS ARG_COMPONENTS)
+        list(APPEND COMPILER_ARGS "--component=${_COMP}")
+    endforeach()
+    foreach(_LP IN LISTS ARG_LIB_PATHS)
+        list(APPEND COMPILER_ARGS "-L" "${_LP}")
+    endforeach()
+    foreach(_FEAT IN LISTS ARG_FEATURES)
+        list(APPEND COMPILER_ARGS "-D${_FEAT}")
+    endforeach()
+    if(ARG_ENV_DIR)
+        list(APPEND COMPILER_ARGS "--env=${ARG_ENV_DIR}")
+    endif()
+
     set(SRC_PATHS "")
     foreach(STRIDE_SRC IN LISTS SOURCES)
         get_filename_component(SRC_PATH "${STRIDE_SRC}" ABSOLUTE)
@@ -292,6 +371,18 @@ function(stride_add_library LIB_NAME)
 
     set(OUT_OBJ "${GEN_DIR}/${LIB_NAME}${OBJ_EXT}")
     set(OUT_HDR "${GEN_INC_DIR}/${LIB_NAME}.h")
+    set(OUT_DEP "${GEN_DIR}/${LIB_NAME}.d")
+
+    set(DEPFILE_ARGS "")
+    set(DEPFILE_CMAKE_ARG "")
+    if(NOT ARG_NO_DEPFILE AND (CMAKE_GENERATOR MATCHES "Ninja" OR CMAKE_GENERATOR MATCHES "Makefiles"))
+        if(POLICY CMP0116)
+            cmake_policy(PUSH)
+            cmake_policy(SET CMP0116 NEW)
+        endif()
+        list(APPEND DEPFILE_ARGS "-MD" "-MF" "${OUT_DEP}")
+        set(DEPFILE_CMAKE_ARG DEPFILE "${OUT_DEP}")
+    endif()
 
     add_custom_command(
         OUTPUT "${OUT_OBJ}" "${OUT_HDR}"
@@ -299,12 +390,17 @@ function(stride_add_library LIB_NAME)
                 -c ${SRC_PATHS}
                 -o "${OUT_OBJ}"
                 --emit-header "${OUT_HDR}"
+                ${DEPFILE_ARGS}
                 ${COMPILER_ARGS}
         DEPENDS ${SRC_PATHS} ${STRIDE_COMPILER_DEP}
+        ${DEPFILE_CMAKE_ARG}
         COMMENT "Compiling Stride library ${LIB_NAME} -> ${LIB_NAME}${OBJ_EXT} / ${LIB_NAME}.h"
         COMMAND_EXPAND_LISTS
         VERBATIM
     )
+    if(DEPFILE_CMAKE_ARG AND POLICY CMP0116)
+        cmake_policy(POP)
+    endif()
 
     add_library(${LIB_NAME} ${LIB_TYPE} "${OUT_OBJ}" "${OUT_HDR}")
     target_include_directories(${LIB_NAME} PUBLIC "${GEN_INC_DIR}")

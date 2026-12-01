@@ -81,6 +81,8 @@ void printHelp(std::ostream &os, const char *progName) {
      << "  -o <file>                            Output object (.o/.obj) or archive (.a)\n"
      << "  --emit-header=<file>, --header-out=<file>\n"
      << "                                       Output C interface header file (.h)\n"
+     << "  -MD, -MF <file.d>, --depfile=<file.d>\n"
+     << "                                       Write Make/Ninja dependency file (.d) for incremental builds\n"
      << "  --domain=<name>, -domain <name>      Specific domain to generate header for\n"
      << "  --strict                             Make a String write that can be cut off an error\n"
      << "  --no-validate                        Skip the program checks run after resolving\n"
@@ -310,6 +312,21 @@ bool parseCommandLine(const std::vector<std::string> &args, StridecOptions &opts
       continue;
     } else if (arg == "--allow-hardware-override") {
       opts.allowHardwareOverride = true;
+      continue;
+    } else if (arg == "-MD") {
+      opts.emitDepfile = true;
+      continue;
+    } else if (arg == "-MF") {
+      if (i + 1 < args.size()) {
+        opts.depfilePath = args[++i];
+        opts.emitDepfile = true;
+      } else {
+        errorMessage = "error: -MF requires a file path";
+        return false;
+      }
+      continue;
+    } else if (parseOptionWithVal(arg, i, args, "--depfile", opts.depfilePath)) {
+      opts.emitDepfile = true;
       continue;
     } else if (arg == "--no-default-features") {
       opts.noDefaultFeatures = true;
@@ -561,6 +578,22 @@ bool emitArduinoLibrary(const StridecOptions &opts, std::ostream &out,
     strd::StrideEnvironment env(opts.strideRoot);
   env.setAllowNative(opts.allowNative && !opts.noNative);
   env.setAllowSystemLibs(opts.allowSystemLibs);
+  env.setAllowedSystemLibs(opts.allowedSystemLibs);
+  env.setDenyWarnings(opts.denyWarnings);
+  {
+    ComponentDiscoveryOptions compOpts;
+    compOpts.strideRoot =
+        opts.strideRoot.empty() ? ASTFunctions::getDefaultStrideRoot()
+                                : opts.strideRoot;
+    compOpts.envDir = opts.envDir;
+    compOpts.libPaths = opts.libPaths;
+    compOpts.explicitComponents = opts.components;
+    compOpts.noExternalLibs = opts.noExternalLibs;
+    compOpts.allowHardwareOverride = opts.allowHardwareOverride;
+    compOpts.verifySig = opts.verifySig;
+    compOpts.keyringPath = opts.keyringPath;
+    env.setComponentDiscoveryOptions(compOpts);
+  }
     for (const auto &inc : opts.includeDirs) {
       env.addIncludePath(inc);
     }
@@ -658,6 +691,22 @@ int runStridec(const std::vector<std::string> &args, std::ostream &out,
   strd::StrideEnvironment env(opts.strideRoot);
   env.setAllowNative(opts.allowNative && !opts.noNative);
   env.setAllowSystemLibs(opts.allowSystemLibs);
+  env.setAllowedSystemLibs(opts.allowedSystemLibs);
+  env.setDenyWarnings(opts.denyWarnings);
+  {
+    ComponentDiscoveryOptions compOpts;
+    compOpts.strideRoot =
+        opts.strideRoot.empty() ? ASTFunctions::getDefaultStrideRoot()
+                                : opts.strideRoot;
+    compOpts.envDir = opts.envDir;
+    compOpts.libPaths = opts.libPaths;
+    compOpts.explicitComponents = opts.components;
+    compOpts.noExternalLibs = opts.noExternalLibs;
+    compOpts.allowHardwareOverride = opts.allowHardwareOverride;
+    compOpts.verifySig = opts.verifySig;
+    compOpts.keyringPath = opts.keyringPath;
+    env.setComponentDiscoveryOptions(compOpts);
+  }
   if (!opts.boardName.empty()) {
     env.setBoardOverride(opts.boardName);
   }
@@ -825,6 +874,74 @@ int runStridec(const std::vector<std::string> &args, std::ostream &out,
         return 1;
       }
       std::filesystem::remove(effectiveObj, ec);
+    }
+  }
+
+  // 3. Emit Make/Ninja dependency file (.d) if requested (-MD / -MF / --depfile)
+  if (opts.emitDepfile || !opts.depfilePath.empty()) {
+    std::string depPath = opts.depfilePath;
+    if (depPath.empty()) {
+      if (!opts.outputFile.empty()) {
+        depPath = opts.outputFile + ".d";
+      } else if (!opts.headerFile.empty()) {
+        depPath = opts.headerFile + ".d";
+      } else if (!opts.inputFiles.empty()) {
+        depPath = opts.inputFiles[0] + ".d";
+      }
+    }
+    if (!depPath.empty()) {
+      auto escapeMakePath = [](const std::string &p) {
+        std::string g = std::filesystem::path(p).generic_string();
+        std::string out;
+        out.reserve(g.size());
+        for (char c : g) {
+          if (c == ' ') out += "\\ ";
+          else out.push_back(c);
+        }
+        return out;
+      };
+      std::error_code ec;
+      std::filesystem::path dp(depPath);
+      if (!dp.parent_path().empty()) {
+        std::filesystem::create_directories(dp.parent_path(), ec);
+      }
+      std::set<std::string> deps;
+      for (const auto &inFile : opts.inputFiles) {
+        deps.insert(std::filesystem::weakly_canonical(inFile, ec).generic_string());
+      }
+      for (const auto &comp : env.activeComponents()) {
+        std::filesystem::path compRoot(comp.rootDir);
+        if (std::filesystem::exists(compRoot / "Component.stride", ec)) {
+          deps.insert((compRoot / "Component.stride").generic_string());
+        }
+        if (std::filesystem::exists(comp.srcDir(), ec)) {
+          for (const auto &entry : std::filesystem::recursive_directory_iterator(comp.srcDir(), ec)) {
+            if (!ec && entry.is_regular_file(ec) && entry.path().extension() == ".stride") {
+              deps.insert(entry.path().generic_string());
+            }
+          }
+        }
+        if (std::filesystem::exists(comp.hardwareDir(), ec)) {
+          for (const auto &entry : std::filesystem::recursive_directory_iterator(comp.hardwareDir(), ec)) {
+            if (!ec && entry.is_regular_file(ec) && entry.path().extension() == ".stride") {
+              deps.insert(entry.path().generic_string());
+            }
+          }
+        }
+      }
+      std::string primaryTarget = !opts.outputFile.empty() ? opts.outputFile : opts.headerFile;
+      std::ofstream df(dp, std::ios::trunc);
+      if (!df) {
+        err << "stridec: error: failed to write depfile '" << depPath << "'\n";
+        return 1;
+      }
+      df << escapeMakePath(primaryTarget) << ":";
+      for (const auto &d : deps) {
+        if (!d.empty()) {
+          df << " \\\n  " << escapeMakePath(d);
+        }
+      }
+      df << "\n";
     }
   }
 

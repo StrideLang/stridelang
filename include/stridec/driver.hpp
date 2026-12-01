@@ -32,6 +32,8 @@ struct StridecOptions {
   std::vector<std::string> inputFiles;
   std::string outputFile;
   std::string headerFile;
+  bool emitDepfile = false;
+  std::string depfilePath;
   std::string targetTriple;
   std::string targetCPU;
   std::string targetFeatures;
