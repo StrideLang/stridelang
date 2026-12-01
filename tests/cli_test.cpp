@@ -916,6 +916,159 @@ TEST_F(StridecDriverTest, ArduinoUnoIsrBoardHeaderAndFirmwareBuild) {
   std::filesystem::remove_all(tempDir, ec);
 }
 
+TEST_F(StridecDriverTest, ArduinoUnoEventDomainBoardHeaderAndFirmwareBuild) {
+  std::string strideRoot = strd::ASTFunctions::getDefaultStrideRoot();
+  strd::HardwareResolver resolver(strideRoot);
+  std::string errMsg;
+  auto uno = resolver.resolve("AVR", "ArduinoUno", &errMsg);
+  ASSERT_TRUE(uno.has_value()) << errMsg;
+
+  std::error_code ec;
+  std::filesystem::path tempDir =
+      std::filesystem::temp_directory_path(ec) / "stride_uno_event_domain_test";
+  std::filesystem::remove_all(tempDir, ec);
+  std::filesystem::create_directories(tempDir, ec);
+
+  std::filesystem::path rigFile = tempDir / "EventRig.stride";
+  {
+    std::ofstream f(rigFile);
+    f << "package EventRig\n"
+      << "import Gpio\n"
+      << "import ArduinoUno\n"
+      << "hardwareBoard EventRig { overlays: ArduinoUno }\n"
+      << "gpioPin Button0 { pin: ArduinoUno::D2 mode: Gpio::PinInput pull: Gpio::PullUp interrupt: Gpio::InterruptFalling }\n"
+      << "gpioPin ButtonA { pin: ArduinoUno::D8 mode: Gpio::PinInput pull: Gpio::PullUp interrupt: Gpio::InterruptBothEdges }\n"
+      << "gpioPin ButtonB { pin: ArduinoUno::D9 mode: Gpio::PinInput pull: Gpio::PullUp interrupt: Gpio::InterruptBothEdges }\n"
+      << "gpioPin OutPin  { pin: ArduinoUno::D7 mode: Gpio::PinOutput initial: off }\n";
+  }
+
+  std::filesystem::path progFile = tempDir / "event_prog.stride";
+  {
+    std::ofstream f(progFile);
+    f << "use AVR version 1.0 on EventRig\n"
+      << "import DigitalIO\n"
+      << "import EventRig\n"
+      << "eventDomain Int0Event { trigger: EventRig::Button0 }\n"
+      << "eventDomain PcintEventA { trigger: EventRig::ButtonA }\n"
+      << "eventDomain PcintEventB { trigger: EventRig::ButtonB }\n"
+      << "switch EdgeState { domain: Int0Event default: off }\n"
+      << "EdgeState >> Not() >> EdgeState;\n"
+      << "EdgeState >> DigitalIO::DigitalOut(pin: EventRig::OutPin);\n"
+      << "signal CountA { type: Int16 domain: PcintEventA default: 0 }\n"
+      << "CountA + 1 >> CountA;\n"
+      << "signal CountB { type: Int16 domain: PcintEventB default: 0 }\n"
+      << "CountB + 1 >> CountB;\n";
+  }
+
+  strd::StrideEnvironment env(strideRoot);
+  env.setTarget("avr", "atmega328p", "");
+  ASSERT_TRUE(env.generateIr(progFile.string(), false));
+
+  std::string header =
+      strd::generateBoardHeader(*uno, errMsg, env.mStrideEnv.m_tree);
+  ASSERT_FALSE(header.empty()) << errMsg;
+  EXPECT_NE(header.find("ISR(INT0_vect)"), std::string::npos) << header;
+  EXPECT_NE(header.find("Int0Event_process(__stride_Int0Event_state)"),
+            std::string::npos)
+      << header;
+  auto firstPcint = header.find("ISR(PCINT0_vect)");
+  ASSERT_NE(firstPcint, std::string::npos) << header;
+  EXPECT_EQ(header.find("ISR(PCINT0_vect)", firstPcint + 1), std::string::npos)
+      << header;
+  EXPECT_NE(header.find("PcintEventA_process(__stride_PcintEventA_state)"),
+            std::string::npos)
+      << header;
+  EXPECT_NE(header.find("PcintEventB_process(__stride_PcintEventB_state)"),
+            std::string::npos)
+      << header;
+
+  const std::string avrGcc = strd::findAvrTool("avr-gcc", strideRoot);
+  const std::string avrObjcopy = strd::findAvrTool("avr-objcopy", strideRoot);
+  if (!avrGcc.empty() && !avrObjcopy.empty()) {
+    std::filesystem::path hexOut = tempDir / "event_prog.hex";
+    strd::BoardBuildOptions bopts;
+    bopts.inputFile = progFile.string();
+    bopts.outputFile = hexOut.string();
+    bopts.buildDir = (tempDir / "build").string();
+    bopts.strideRoot = strideRoot;
+    EXPECT_TRUE(strd::buildBoardFirmware(bopts, out, err)) << err.str();
+    EXPECT_TRUE(std::filesystem::exists(hexOut));
+  }
+
+  std::filesystem::remove_all(tempDir, ec);
+}
+
+TEST_F(StridecDriverTest, RaspberryPiPicoEventDomainBoardHeaderAndFirmwareBuild) {
+  std::string strideRoot = strd::ASTFunctions::getDefaultStrideRoot();
+  strd::HardwareResolver resolver(strideRoot);
+  std::string errMsg;
+  auto pico = resolver.resolve("Pico", "RaspberryPiPico", &errMsg);
+  ASSERT_TRUE(pico.has_value()) << errMsg;
+
+  std::error_code ec;
+  std::filesystem::path tempDir =
+      std::filesystem::temp_directory_path(ec) / "stride_pico_event_domain_test";
+  std::filesystem::remove_all(tempDir, ec);
+  std::filesystem::create_directories(tempDir, ec);
+
+  std::filesystem::path rigFile = tempDir / "PicoEventRig.stride";
+  {
+    std::ofstream f(rigFile);
+    f << "package PicoEventRig\n"
+      << "import Gpio\n"
+      << "import RaspberryPiPico\n"
+      << "hardwareBoard PicoEventRig { overlays: RaspberryPiPico }\n"
+      << "gpioPin Button { pin: RaspberryPiPico::GP14 mode: Gpio::PinInput pull: Gpio::PullUp interrupt: Gpio::InterruptFalling }\n"
+      << "gpioPin LedOut { pin: RaspberryPiPico::LED mode: Gpio::PinOutput initial: off }\n";
+  }
+
+  std::filesystem::path progFile = tempDir / "pico_event_prog.stride";
+  {
+    std::ofstream f(progFile);
+    f << "use Pico version 1.0 on PicoEventRig\n"
+      << "import DigitalIO\n"
+      << "import PicoEventRig\n"
+      << "eventDomain ButtonIsr {\n"
+      << "    trigger: PicoEventRig::Button\n"
+      << "    priority: 1\n"
+      << "}\n"
+      << "switch EdgeState { domain: ButtonIsr default: off }\n"
+      << "EdgeState >> Not() >> EdgeState;\n"
+      << "EdgeState >> DigitalIO::DigitalOut(pin: PicoEventRig::LedOut);\n";
+  }
+
+  strd::StrideEnvironment env(strideRoot);
+  env.setTarget("thumbv6m-none-eabi", "cortex-m0plus", "");
+  ASSERT_TRUE(env.generateIr(progFile.string(), false));
+
+  std::string header =
+      strd::generatePicoBoardHeader(*pico, errMsg, env.mStrideEnv.m_tree);
+  ASSERT_FALSE(header.empty()) << errMsg;
+  EXPECT_NE(header.find("#define STRIDE_PICO_ISR_PIN_14 ButtonIsr"),
+            std::string::npos)
+      << header;
+  EXPECT_NE(header.find("ButtonIsr_process(__stride_ButtonIsr_state)"),
+            std::string::npos)
+      << header;
+  EXPECT_NE(header.find("gpio_set_irq_enabled_with_callback(14u, GPIO_IRQ_EDGE_FALL, true, &stride_pico_gpio_irq_callback)"),
+            std::string::npos)
+      << header;
+  EXPECT_NE(header.find("irq_set_priority(IO_IRQ_BANK0, (uint8_t)1)"),
+            std::string::npos)
+      << header;
+
+  std::filesystem::path uf2Out = tempDir / "pico_event_prog.uf2";
+  strd::BoardBuildOptions bopts;
+  bopts.inputFile = progFile.string();
+  bopts.outputFile = uf2Out.string();
+  bopts.buildDir = (tempDir / "build").string();
+  bopts.strideRoot = strideRoot;
+  EXPECT_TRUE(strd::buildBoardFirmware(bopts, out, err)) << err.str();
+  EXPECT_TRUE(std::filesystem::exists(uf2Out));
+
+  std::filesystem::remove_all(tempDir, ec);
+}
+
 TEST_F(StridecDriverTest, DevicesCommandJsonListsHostDesktop) {
   EXPECT_EQ(strd::runDevicesCommand({"--json"}, out, err), 0) << err.str();
   EXPECT_NE(out.str().find("\"kind\": \"desktop\""), std::string::npos);
