@@ -246,6 +246,48 @@ TEST_F(StridecDriverTest, CommandLineOptionParserVariations) {
   EXPECT_EQ(opts.includeDirs[1], "/system/include");
 }
 
+TEST_F(StridecDriverTest, ComponentAndSecurityFlagsParseCorrectly) {
+  strd::StridecOptions opts;
+  std::string errorMsg;
+
+  std::vector<std::string> args = {
+      "-c",
+      "-L/opt/stride/components",
+      "--lib-path=/home/user/components",
+      "--component=acme_dsp@1.2.0",
+      "--manifest=Component.stride",
+      "--env=.stride_env",
+      "--allow-native",
+      "--allow-system-libs",
+      "--allow-system-lib=fftw3",
+      "--verify-sig",
+      "--keyring=/etc/stride/keys",
+      "--deny-warnings",
+      "--allow-hardware-override",
+      "-o",
+      "out.o",
+      "main.stride"};
+
+  ASSERT_TRUE(strd::parseCommandLine(args, opts, errorMsg)) << errorMsg;
+  ASSERT_EQ(opts.libPaths.size(), 2u);
+  EXPECT_EQ(opts.libPaths[0], "/opt/stride/components");
+  EXPECT_EQ(opts.libPaths[1], "/home/user/components");
+  ASSERT_EQ(opts.components.size(), 1u);
+  EXPECT_EQ(opts.components[0], "acme_dsp@1.2.0");
+  EXPECT_EQ(opts.manifestPath, "Component.stride");
+  EXPECT_EQ(opts.envDir, ".stride_env");
+  EXPECT_TRUE(opts.allowNative);
+  EXPECT_FALSE(opts.noNative);
+  EXPECT_TRUE(opts.allowSystemLibs);
+  ASSERT_EQ(opts.allowedSystemLibs.size(), 1u);
+  EXPECT_EQ(opts.allowedSystemLibs[0], "fftw3");
+  EXPECT_TRUE(opts.verifySig);
+  EXPECT_FALSE(opts.trustUnsigned);
+  EXPECT_EQ(opts.keyringPath, "/etc/stride/keys");
+  EXPECT_TRUE(opts.denyWarnings);
+  EXPECT_TRUE(opts.allowHardwareOverride);
+}
+
 TEST_F(StridecDriverTest, EndToEndDriverExecution) {
   std::filesystem::path tempDir =
       std::filesystem::temp_directory_path() / "stridec_cli_test";
@@ -1010,7 +1052,7 @@ TEST_F(StridecDriverTest, STM32F4DiscoveryTargetAndCompile) {
   ASSERT_TRUE(f4.has_value()) << errMsg;
   EXPECT_EQ(f4->stringProperty("triple"), "thumbv7em-none-eabihf");
   EXPECT_EQ(f4->stringProperty("cpu"), "cortex-m4");
-  EXPECT_EQ(f4->intProperty("clock").value_or(0), 168000000);
+  EXPECT_EQ(strd::coreClock(*f4).hz.value_or(0), 168000000);
   EXPECT_EQ(f4->recordInt("memory", "flash").value_or(0), 1048576);
   EXPECT_EQ(f4->recordInt("memory", "ram").value_or(0), 131072);
   ASSERT_TRUE(f4->boardPin("LED").has_value());
@@ -1181,7 +1223,9 @@ TEST_F(StridecDriverTest, Stm32BoardClocksAndConsoleFromData) {
   };
   board("FastF4", "clockSettings: [clockSetting MainPll { multiplier: 400 }]");
   board("SlowApb", "clockSettings: [clockSetting Pclk1 { divide: 2 }]");
-  board("HalfAhb", "clockSettings: [clockSetting Hclk { divide: 2 }]");
+  board("HalfAhb", "clockSettings: [clockSetting Hclk { divide: 2 }] "
+                   "clock: 168000000");
+  board("HalfAhbNoClock", "clockSettings: [clockSetting Hclk { divide: 2 }]");
   board("HalfAhbClock",
         "clockSettings: [clockSetting Hclk { divide: 2 }] clock: 84000000");
   board("CrystalF4", "clockSettings: [clockSetting PllSource { select: Hse }, "
@@ -1271,7 +1315,13 @@ TEST_F(StridecDriverTest, Stm32BoardClocksAndConsoleFromData) {
   ASSERT_TRUE(saturn.has_value()) << error;
   strd::Stm32Board s;
   ASSERT_TRUE(strd::resolveStm32Board(*saturn, s, error)) << error;
-  EXPECT_FALSE(s.console.present);
+  ASSERT_TRUE(s.console.present);
+  EXPECT_EQ(s.console.base, 0x40005000);
+  EXPECT_EQ(s.console.alternateFunction, 8);
+  EXPECT_EQ(s.console.tx.portBase, 0x40020800);
+  EXPECT_EQ(s.console.tx.bit, 12);
+  EXPECT_EQ(s.console.rx.portBase, 0x40020C00);
+  EXPECT_EQ(s.console.rx.bit, 2);
 
   // The G0: 64 MHz from HSI16 through the PLL's R output, one APB bus, the
   // console USART2 (stm32.usart.v3) on it.
@@ -1317,7 +1367,7 @@ TEST_F(StridecDriverTest, Stm32BoardClocksAndConsoleFromData) {
   auto halfhw = resolver.resolve("STM32F4", "HalfAhbClock", &error);
   ASSERT_TRUE(halfhw.has_value());
   EXPECT_NE(strd::stm32BoardHeader(*halfhw, half)
-                .find("/* flash: 2 wait states for 84 MHz */"),
+                .find("/* flash: 2 wait states for 84 MHz at vdd 3 V */"),
             std::string::npos);
 
   // What the hardware can't do is an error naming the board and the limit.
@@ -1332,6 +1382,10 @@ TEST_F(StridecDriverTest, Stm32BoardClocksAndConsoleFromData) {
       << error;
   EXPECT_FALSE(resolve("HalfAhb", bad, error));
   EXPECT_NE(error.find("set clock: 84000000"), std::string::npos) << error;
+  // Without clock it is the tree's: 84 MHz.
+  strd::Stm32Board derived;
+  ASSERT_TRUE(resolve("HalfAhbNoClock", derived, error)) << error;
+  EXPECT_EQ(derived.clock.coreHz, 84000000);
   auto fastG0 = resolver.resolve("STM32G0", "FastG0", &error);
   ASSERT_TRUE(fastG0.has_value()) << error;
   EXPECT_FALSE(strd::resolveStm32Board(*fastG0, bad, error));

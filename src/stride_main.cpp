@@ -9,6 +9,9 @@
 
 #include "stridec/driver.hpp"
 #include "stridec/board_builder.hpp"
+#include "stride/stridegen/componentintegrity.hpp"
+#include "stride/stridegen/componentmanifest.hpp"
+#include "stride/stridegen/componentregistry.hpp"
 #include "stride/stridegen/stridesystem.hpp"
 #include "stride/stridegen/toolmanager.hpp"
 #include "stride/utils/astfunctions.h"
@@ -39,6 +42,7 @@ void printUsage(const std::string &prog) {
       << "  debug-config [--json] <file>  Print deployment and debug configuration\n"
       << "  system list                   List systems and platforms available in STRIDEROOT\n"
       << "  system upgrade [dir] [ver]    Upgrade 'use <System> version' in files within a folder\n"
+      << "  component <subcommand>        Manage external Stride components (list, check, init, pack, verify, install, uninstall)\n"
       << "  tool list                     List local hardware and tool templates\n"
       << "  tool generate                 Generate all local hardware/tool configurations\n"
       << "  doctor                        Verify environment, STRIDEROOT, and dependencies\n"
@@ -48,6 +52,231 @@ void printUsage(const std::string &prog) {
       << "  -v, --version                 Display version and active STRIDEROOT\n\n"
       << "Run '" << prog << " compile --help', '" << prog << " build --help' or '" << prog
       << " flash --help' for command-specific options.\n";
+}
+
+int handleComponentCommand(const std::vector<std::string> &args, const std::string &strideRoot) {
+  std::string sub = args.empty() ? "list" : args[0];
+  if (sub == "list") {
+    bool onlyHardware = false;
+    bool onlyCode = false;
+    for (size_t i = 1; i < args.size(); ++i) {
+      if (args[i] == "--hardware") onlyHardware = true;
+      else if (args[i] == "--code") onlyCode = true;
+    }
+    strd::ComponentRegistry reg;
+    strd::ComponentDiscoveryOptions opts;
+    opts.strideRoot = strideRoot;
+    std::vector<std::string> errs;
+    reg.discover(opts, &errs);
+    std::cout << "Installed Stride Components:\n";
+    if (reg.allComponents().empty()) {
+      std::cout << "  (None found)\n";
+    }
+    for (const auto &c : reg.allComponents()) {
+      if (onlyHardware && !c.providesHardware()) continue;
+      if (onlyCode && !c.providesCode()) continue;
+      std::cout << "  - " << c.name << " (" << c.version << ") ["
+                << strd::componentKindName(c.kind) << "] -> " << c.rootDir << "\n";
+    }
+    for (const auto &e : errs) {
+      std::cerr << "  [WARN] " << e << "\n";
+    }
+    return 0;
+  }
+  if (sub == "check") {
+    std::filesystem::path dir = args.size() >= 2 ? args[1] : std::filesystem::current_path();
+    std::filesystem::path manifestPath =
+        dir.filename() == "Component.stride" ? dir : (dir / "Component.stride");
+    strd::ComponentManifest m;
+    std::string err;
+    if (!strd::parseComponentManifest(manifestPath.generic_string(), m, err)) {
+      std::cerr << "stride component check: error: " << err << "\n";
+      return 1;
+    }
+    if (!m.requiredTools.empty()) {
+      strd::ToolManager tm(strideRoot);
+      for (const auto &tool : m.requiredTools) {
+        if (tm.findTool(tool).empty()) {
+          std::cerr << "stride component check: warning: required tool '" << tool
+                    << "' not found in ToolManager\n";
+        }
+      }
+    }
+    std::cout << "[OK] Valid " << strd::componentKindName(m.kind)
+              << " component: " << m.name << " (" << m.version << ")\n";
+    return 0;
+  }
+  if (sub == "pack") {
+    std::filesystem::path dir = args.size() >= 2 ? args[1] : std::filesystem::current_path();
+    strd::ComponentManifest m;
+    std::string err;
+    if (!strd::parseComponentManifest((dir / "Component.stride").generic_string(), m, err)) {
+      std::cerr << "stride component pack: error: " << err << "\n";
+      return 1;
+    }
+    if (!strd::generateComponentChecksums(dir.generic_string(), err)) {
+      std::cerr << "stride component pack: error: " << err << "\n";
+      return 1;
+    }
+    std::string outArchive = m.name + "-" + m.version + ".stridecomp";
+    for (size_t i = 2; i + 1 < args.size(); ++i) {
+      if (args[i] == "-o") outArchive = args[i + 1];
+    }
+    std::string cmd = "cmake -E tar czf \"" + outArchive + "\" -- \"" + dir.generic_string() + "\"";
+    if (std::system(cmd.c_str()) != 0) {
+      std::cerr << "stride component pack: error creating archive " << outArchive << "\n";
+      return 1;
+    }
+    std::cout << "[OK] Packed " << outArchive << " (with checksums.sha256)\n";
+    return 0;
+  }
+  if (sub == "verify") {
+    std::filesystem::path dir = args.size() >= 2 ? args[1] : std::filesystem::current_path();
+    bool requireSig = false;
+    std::string keyringDir;
+    for (size_t i = 2; i < args.size(); ++i) {
+      if (args[i] == "--verify-sig") requireSig = true;
+      else if (args[i] == "--keyring" && i + 1 < args.size()) keyringDir = args[++i];
+    }
+    strd::ComponentManifest m;
+    std::string err;
+    if (!strd::parseComponentManifest((dir / "Component.stride").generic_string(), m, err)) {
+      std::cerr << "stride component verify: error: " << err << "\n";
+      return 1;
+    }
+    if (!strd::verifyComponentChecksums(dir.generic_string(), err)) {
+      std::cerr << "stride component verify: error: " << err << "\n";
+      return 1;
+    }
+    if (!strd::verifyComponentSignature(dir.generic_string(), keyringDir, requireSig, err)) {
+      std::cerr << "stride component verify: error: " << err << "\n";
+      return 1;
+    }
+    if (std::filesystem::exists(m.nativeDir())) {
+      for (const auto &entry : std::filesystem::recursive_directory_iterator(m.nativeDir())) {
+        if (!entry.is_regular_file()) continue;
+        std::vector<std::string> flagged;
+        if (strd::auditNativeBinary(entry.path().generic_string(), flagged, err) && !flagged.empty()) {
+          std::cout << "  [AUDIT] " << entry.path().filename().string() << " references OS APIs:";
+          for (const auto &api : flagged) std::cout << " " << api;
+          std::cout << "\n";
+        }
+      }
+    }
+    std::cout << "[OK] Verified " << m.name << " (" << m.version << ")\n";
+    return 0;
+  }
+  if (sub == "install") {
+    if (args.size() < 2) {
+      std::cerr << "Usage: stride component install <dir> [--global] [--env <dir>] [--verify-sig]\n";
+      return 1;
+    }
+    std::filesystem::path srcDir(args[1]);
+    bool globalInstall = false;
+    bool verifySig = false;
+    std::string envDir;
+    for (size_t i = 2; i < args.size(); ++i) {
+      if (args[i] == "--global") globalInstall = true;
+      else if (args[i] == "--verify-sig") verifySig = true;
+      else if (args[i] == "--env" && i + 1 < args.size()) envDir = args[++i];
+    }
+    strd::ComponentManifest m;
+    std::string err;
+    if (!strd::parseComponentManifest((srcDir / "Component.stride").generic_string(), m, err)) {
+      std::cerr << "stride component install: error: " << err << "\n";
+      return 1;
+    }
+    if (std::filesystem::exists(srcDir / "checksums.sha256") &&
+        !strd::verifyComponentChecksums(srcDir.generic_string(), err)) {
+      std::cerr << "stride component install: error: " << err << "\n";
+      return 1;
+    }
+    if (!strd::verifyComponentSignature(srcDir.generic_string(), "", verifySig, err)) {
+      std::cerr << "stride component install: error: " << err << "\n";
+      return 1;
+    }
+    std::filesystem::path destBase;
+    if (!envDir.empty()) {
+      destBase = std::filesystem::path(envDir) / "components";
+    } else if (globalInstall) {
+      destBase = std::filesystem::path(strideRoot) / "components";
+    } else {
+      destBase = std::filesystem::path(strd::ComponentRegistry::defaultUserComponentsDir());
+    }
+    std::filesystem::path dest = destBase / m.name / m.version;
+    std::error_code ec;
+    std::filesystem::remove_all(dest, ec);
+    std::filesystem::create_directories(dest.parent_path(), ec);
+    std::filesystem::copy(srcDir, dest, std::filesystem::copy_options::recursive, ec);
+    if (ec) {
+      std::cerr << "stride component install: copy failed: " << ec.message() << "\n";
+      return 1;
+    }
+    std::cout << "[OK] Installed " << m.name << " (" << m.version << ") ["
+              << strd::componentKindName(m.kind) << "] to " << dest.string() << "\n";
+    return 0;
+  }
+  if (sub == "uninstall") {
+    if (args.size() < 2) {
+      std::cerr << "Usage: stride component uninstall <name>[@<version>] [--global] [--env <dir>]\n";
+      return 1;
+    }
+    std::string spec = args[1];
+    bool globalInstall = false;
+    std::string envDir;
+    for (size_t i = 2; i < args.size(); ++i) {
+      if (args[i] == "--global") globalInstall = true;
+      else if (args[i] == "--env" && i + 1 < args.size()) envDir = args[++i];
+    }
+    std::string name = spec;
+    std::string ver;
+    if (auto at = spec.find('@'); at != std::string::npos) {
+      name = spec.substr(0, at);
+      ver = spec.substr(at + 1);
+    }
+    std::filesystem::path base = !envDir.empty()
+                                     ? (std::filesystem::path(envDir) / "components")
+                                     : (globalInstall ? (std::filesystem::path(strideRoot) / "components")
+                                                      : std::filesystem::path(strd::ComponentRegistry::defaultUserComponentsDir()));
+    std::filesystem::path target = ver.empty() ? (base / name) : (base / name / ver);
+    std::error_code ec;
+    if (!std::filesystem::exists(target, ec)) {
+      std::cerr << "stride component uninstall: not installed: " << target.string() << "\n";
+      return 1;
+    }
+    std::filesystem::remove_all(target, ec);
+    std::cout << "[OK] Uninstalled " << spec << "\n";
+    return 0;
+  }
+  if (sub == "init") {
+    if (args.size() < 2) {
+      std::cerr << "Usage: stride component init <name>\n";
+      return 1;
+    }
+    std::string compName = args[1];
+    std::string nsName = compName;
+    if (!nsName.empty()) {
+      nsName[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(nsName[0])));
+    }
+    std::filesystem::path root = std::filesystem::current_path() / compName;
+    std::filesystem::create_directories(root / "src");
+    std::ofstream(root / "Component.stride")
+        << "componentManifest " << nsName << " {\n"
+        << "    name: \"" << compName << "\"\n"
+        << "    componentVersion: \"0.1.0\"\n"
+        << "    kind: ComponentKind::Code\n"
+        << "    namespace: \"" << nsName << "\"\n"
+        << "    entry: \"src/" << nsName << ".stride\"\n"
+        << "    exports: [\"" << nsName << "\"]\n"
+        << "    strictExports: on\n"
+        << "}\n";
+    std::ofstream(root / "src" / (nsName + ".stride"))
+        << "package " << nsName << "\n";
+    std::cout << "Initialized Stride component '" << compName << "' in " << root.string() << "\n";
+    return 0;
+  }
+  std::cerr << "Unknown component subcommand '" << sub << "'. Use list, check, or init.\n";
+  return 1;
 }
 
 int handleSystemCommand(const std::vector<std::string> &args, const std::string &strideRoot) {
@@ -346,6 +575,14 @@ int main(int argc, char *argv[]) {
       toolArgs.push_back(argv[i]);
     }
     return handleToolCommand(toolArgs, strideRoot);
+  }
+
+  if (firstArg == "component") {
+    std::vector<std::string> compArgs;
+    for (int i = 2; i < argc; ++i) {
+      compArgs.push_back(argv[i]);
+    }
+    return handleComponentCommand(compArgs, strideRoot);
   }
 
   if (firstArg == "doctor") {

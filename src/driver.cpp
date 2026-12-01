@@ -1,4 +1,5 @@
 #include "stridec/driver.hpp"
+#include "stride/stridegen/componentregistry.hpp"
 #include "stridec/board_builder.hpp"
 
 #include "stride/stridegen/hardwareresolver.hpp"
@@ -257,6 +258,59 @@ bool parseCommandLine(const std::vector<std::string> &args, StridecOptions &opts
       continue;
     } else if (parseOptionWithVal(arg, i, args, "--strideroot", opts.strideRoot)) {
       continue;
+    } else if (arg.rfind("-L", 0) == 0) {
+      if (arg.length() > 2) {
+        opts.libPaths.push_back(arg.substr(2));
+      } else if (i + 1 < args.size()) {
+        opts.libPaths.push_back(args[++i]);
+      } else {
+        errorMessage = "error: -L requires an argument";
+        return false;
+      }
+      continue;
+    } else if (std::string libPathVal; parseOptionWithVal(arg, i, args, "--lib-path", libPathVal)) {
+      opts.libPaths.push_back(libPathVal);
+      continue;
+    } else if (std::string compVal; parseOptionWithVal(arg, i, args, "--component", compVal)) {
+      opts.components.push_back(compVal);
+      continue;
+    } else if (parseOptionWithVal(arg, i, args, "--manifest", opts.manifestPath)) {
+      continue;
+    } else if (parseOptionWithVal(arg, i, args, "--env", opts.envDir)) {
+      continue;
+    } else if (arg == "--no-external-libs") {
+      opts.noExternalLibs = true;
+      continue;
+    } else if (arg == "--allow-native") {
+      opts.allowNative = true;
+      opts.noNative = false;
+      continue;
+    } else if (arg == "--no-native") {
+      opts.noNative = true;
+      opts.allowNative = false;
+      continue;
+    } else if (arg == "--allow-system-libs") {
+      opts.allowSystemLibs = true;
+      continue;
+    } else if (std::string sysLibVal; parseOptionWithVal(arg, i, args, "--allow-system-lib", sysLibVal)) {
+      opts.allowedSystemLibs.push_back(sysLibVal);
+      continue;
+    } else if (arg == "--verify-sig") {
+      opts.verifySig = true;
+      opts.trustUnsigned = false;
+      continue;
+    } else if (arg == "--trust-unsigned") {
+      opts.trustUnsigned = true;
+      opts.verifySig = false;
+      continue;
+    } else if (parseOptionWithVal(arg, i, args, "--keyring", opts.keyringPath)) {
+      continue;
+    } else if (arg == "--deny-warnings") {
+      opts.denyWarnings = true;
+      continue;
+    } else if (arg == "--allow-hardware-override") {
+      opts.allowHardwareOverride = true;
+      continue;
     } else if (arg == "--no-default-features") {
       opts.noDefaultFeatures = true;
       continue;
@@ -505,6 +559,8 @@ bool emitArduinoLibrary(const StridecOptions &opts, std::ostream &out,
     std::filesystem::path archivePath = targetDir / ("lib" + libName + ".a");
 
     strd::StrideEnvironment env(opts.strideRoot);
+  env.setAllowNative(opts.allowNative && !opts.noNative);
+  env.setAllowSystemLibs(opts.allowSystemLibs);
     for (const auto &inc : opts.includeDirs) {
       env.addIncludePath(inc);
     }
@@ -600,6 +656,8 @@ int runStridec(const std::vector<std::string> &args, std::ostream &out,
   }
 
   strd::StrideEnvironment env(opts.strideRoot);
+  env.setAllowNative(opts.allowNative && !opts.noNative);
+  env.setAllowSystemLibs(opts.allowSystemLibs);
   if (!opts.boardName.empty()) {
     env.setBoardOverride(opts.boardName);
   }
@@ -612,6 +670,15 @@ int runStridec(const std::vector<std::string> &args, std::ostream &out,
     if (inspectProgramBoard(opts.inputFiles[0], effectiveRoot, opts.boardName,
                             spec, inspectErr)) {
       HardwareResolver hwResolver(effectiveRoot);
+      ComponentRegistry compReg;
+      ComponentDiscoveryOptions compOpts;
+      compOpts.strideRoot = effectiveRoot;
+      compOpts.envDir = opts.envDir;
+      compOpts.libPaths = opts.libPaths;
+      compOpts.noExternalLibs = opts.noExternalLibs;
+      compReg.discover(compOpts, nullptr);
+      hwResolver.addComponents(compReg);
+      hwResolver.setAllowHardwareOverride(opts.allowHardwareOverride);
       std::error_code pathErr;
       auto programDir =
           std::filesystem::absolute(opts.inputFiles[0], pathErr).parent_path();
