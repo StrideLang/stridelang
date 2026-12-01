@@ -378,7 +378,7 @@ int handleComponentCommand(const std::vector<std::string> &args, const std::stri
     return 0;
   }
   if (sub == "check") {
-    std::filesystem::path dir = args.size() >= 2 ? args[1] : std::filesystem::current_path();
+    std::filesystem::path dir = args.size() >= 2 ? std::filesystem::path(args[1]) : std::filesystem::current_path();
     std::filesystem::path manifestPath =
         dir.filename() == "Component.stride" ? dir : (dir / "Component.stride");
     strd::ComponentManifest m;
@@ -401,7 +401,7 @@ int handleComponentCommand(const std::vector<std::string> &args, const std::stri
     return 0;
   }
   if (sub == "pack") {
-    std::filesystem::path dir = args.size() >= 2 ? args[1] : std::filesystem::current_path();
+    std::filesystem::path dir = args.size() >= 2 ? std::filesystem::path(args[1]) : std::filesystem::current_path();
     strd::ComponentManifest m;
     std::string err;
     if (!strd::parseComponentManifest((dir / "Component.stride").generic_string(), m, err)) {
@@ -425,7 +425,7 @@ int handleComponentCommand(const std::vector<std::string> &args, const std::stri
     return 0;
   }
   if (sub == "verify") {
-    std::filesystem::path dir = args.size() >= 2 ? args[1] : std::filesystem::current_path();
+    std::filesystem::path dir = args.size() >= 2 ? std::filesystem::path(args[1]) : std::filesystem::current_path();
     bool requireSig = false;
     std::string keyringDir;
     for (size_t i = 2; i < args.size(); ++i) {
