@@ -1156,6 +1156,7 @@ TEST_F(StridecDriverTest, ProbeAndUploadMethodCliOptions) {
   EXPECT_NE(out.str().find("--probe"), std::string::npos);
   EXPECT_NE(out.str().find("--upload-method"), std::string::npos);
   EXPECT_NE(out.str().find("--probe-interface"), std::string::npos);
+  EXPECT_NE(out.str().find("--no-board-check"), std::string::npos);
 
   out.str("");
   err.str("");
@@ -1170,6 +1171,16 @@ TEST_F(StridecDriverTest, ProbeAndUploadMethodCliOptions) {
   out.str("");
   err.str("");
   EXPECT_EQ(strd::runUnifiedCommand({"x.stride", "--probe-interface=interface/jlink.cfg"}, strideRoot, "build", out, err), 1);
+  EXPECT_NE(err.str().find("use 'stride flash'"), std::string::npos);
+
+  out.str("");
+  err.str("");
+  EXPECT_EQ(strd::runUnifiedCommand({"x.stride", "--no-board-check"}, strideRoot, "build", out, err), 1);
+  EXPECT_NE(err.str().find("use 'stride flash'"), std::string::npos);
+
+  out.str("");
+  err.str("");
+  EXPECT_EQ(strd::runBoardBuild({"x.stride", "--no-board-check"}, strideRoot, false, out, err), 1);
   EXPECT_NE(err.str().find("use 'stride flash'"), std::string::npos);
 }
 

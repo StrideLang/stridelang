@@ -669,20 +669,34 @@ probeConnectedDevices(const ProbeOptions &opts, std::ostream *verboseOut) {
     if (!openocdExe.empty()) {
       std::string out;
       int rc = -1;
-      const std::vector<std::string> args = {
-          "-f", "interface/stlink.cfg",
-          "-c",
-          "transport select hla_swd; "
-          "source [find target/swj-dp.tcl]; "
-          "swj_newdap probe cpu -irlen 4; "
-          "dap create probe.dap -chain-position probe.cpu; "
-          "target create probe.cpu cortex_m -dap probe.dap; "
-          "adapter speed 4000; "
-          "init; "
-          "probe.cpu mdw 0xE000ED00; "
-          "probe.cpu mdw 0x40015800; "
-          "probe.cpu mdw 0xE0042000; "
-          "shutdown"};
+      std::vector<std::string> args;
+      const std::filesystem::path openocdDir =
+          std::filesystem::path(openocdExe).parent_path();
+      if (std::filesystem::exists(openocdDir / "scripts")) {
+        args.push_back("-s");
+        args.push_back((openocdDir / "scripts").generic_string());
+      } else if (std::filesystem::exists(openocdDir.parent_path() / "share" /
+                                         "openocd" / "scripts")) {
+        args.push_back("-s");
+        args.push_back(
+            (openocdDir.parent_path() / "share" / "openocd" / "scripts")
+                .generic_string());
+      }
+      args.insert(
+          args.end(),
+          {"-f", "interface/stlink.cfg",
+           "-c",
+           "transport select hla_swd; "
+           "source [find target/swj-dp.tcl]; "
+           "swj_newdap probe cpu -irlen 4; "
+           "dap create probe.dap -chain-position probe.cpu; "
+           "target create probe.cpu cortex_m -dap probe.dap; "
+           "adapter speed 4000; "
+           "init; "
+           "probe.cpu mdw 0xE000ED00; "
+           "probe.cpu mdw 0x40015800; "
+           "probe.cpu mdw 0xE0042000; "
+           "shutdown"});
       if (opts.verbose && verboseOut) {
         *verboseOut << "  [probe] " << openocdExe
                     << " -f interface/stlink.cfg (SWD CPUID/IDCODE)\n";
@@ -697,6 +711,274 @@ probeConnectedDevices(const ProbeOptions &opts, std::ostream *verboseOut) {
   }
 
   return devices;
+}
+
+std::string probePicoDeviceWithPicotool(const std::string &picotoolExe,
+                                        bool *responded) {
+  if (responded) {
+    *responded = false;
+  }
+  if (picotoolExe.empty()) {
+    return {};
+  }
+  std::string out;
+  int rc = -1;
+  if (!captureCommandOutput(picotoolExe, {"info"}, out, rc) || rc != 0) {
+    return {};
+  }
+  if (responded) {
+    *responded = true;
+  }
+  return identifyPicoFromPicotoolOutput(out);
+}
+
+namespace {
+
+uint32_t stm32DevIdForDeviceName(const std::string &deviceName) {
+  const std::string upper = toUpperStr(deviceName);
+  if (upper == "STM32G0B1RE") {
+    return 0x467;
+  }
+  if (upper == "STM32F407VG") {
+    return 0x413;
+  }
+  if (upper == "STM32F746NG") {
+    return 0x449;
+  }
+  if (upper == "STM32F767ZI" || upper == "STM32F769BI") {
+    // STM32F76x/F77x share DBGMCU DEV_ID 0x451.
+    return 0x451;
+  }
+  return 0;
+}
+
+bool devicesAreCompatible(const std::string &detectedDevice,
+                          const std::string &targetDevice,
+                          const std::string &probeMethod) {
+  if (toUpperStr(detectedDevice) == toUpperStr(targetDevice)) {
+    return true;
+  }
+  if (probeMethod == "openocd") {
+    const uint32_t detId = stm32DevIdForDeviceName(detectedDevice);
+    const uint32_t tgtId = stm32DevIdForDeviceName(targetDevice);
+    if (detId != 0 && detId == tgtId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool listContainsCaseInsensitive(const std::vector<std::string> &items,
+                                 const std::string &needle) {
+  const std::string upperNeedle = toUpperStr(needle);
+  for (const auto &item : items) {
+    if (toUpperStr(item) == upperNeedle) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool deviceIsIdentifiable(const ProbedDevice &dev) {
+  return !dev.boards.empty() || !dev.device.empty();
+}
+
+bool deviceMatchesTarget(const ProbedDevice &dev,
+                         const TargetBoardIdentity &target) {
+  if (!dev.device.empty() && !target.deviceName.empty()) {
+    return devicesAreCompatible(dev.device, target.deviceName, dev.probeMethod);
+  }
+  if (!dev.boards.empty()) {
+    for (const auto &board : dev.boards) {
+      if (toUpperStr(board) == toUpperStr(target.boardName) ||
+          listContainsCaseInsensitive(target.layers, board)) {
+        return true;
+      }
+    }
+    if (!dev.vidPid.empty() &&
+        listContainsCaseInsensitive(target.usbIds, dev.vidPid)) {
+      return true;
+    }
+    return false;
+  }
+  if (!dev.vidPid.empty() &&
+      listContainsCaseInsensitive(target.usbIds, dev.vidPid)) {
+    return true;
+  }
+  return false;
+}
+
+std::string describeTarget(const TargetBoardIdentity &target) {
+  std::string out = target.boardName.empty() ? "unknown board" : target.boardName;
+  if (!target.deviceName.empty() &&
+      toUpperStr(target.deviceName) != toUpperStr(target.boardName)) {
+    out += " (" + target.deviceName + ")";
+  }
+  return out;
+}
+
+std::string describeProbedDevice(const ProbedDevice &dev) {
+  std::ostringstream ss;
+  if (dev.confirmed && !dev.boards.empty()) {
+    ss << dev.boards.front();
+    if (!dev.device.empty()) {
+      ss << " (" << dev.device << ")";
+    }
+  } else if (!dev.boards.empty()) {
+    for (size_t i = 0; i < dev.boards.size(); ++i) {
+      if (i > 0) {
+        ss << "/";
+      }
+      ss << dev.boards[i];
+    }
+    if (!dev.device.empty()) {
+      ss << " (" << dev.device << ")";
+    }
+  } else if (!dev.device.empty()) {
+    ss << dev.device;
+  } else {
+    ss << "unknown device";
+  }
+  if (!dev.port.empty()) {
+    ss << " on " << dev.port;
+  } else if (!dev.vidPid.empty()) {
+    ss << " [USB " << dev.vidPid << "]";
+  }
+  if (!dev.probeMethod.empty()) {
+    ss << " [via " << dev.probeMethod << "]";
+  }
+  return ss.str();
+}
+
+} // namespace
+
+TargetBoardIdentity targetIdentityFromHardware(const ResolvedHardware &hw) {
+  TargetBoardIdentity id;
+  id.boardName = hw.name();
+  id.deviceName = hw.layerName(HardwareKind::Device);
+  for (const auto &layer : hw.chain()) {
+    if (!layer.name.empty()) {
+      id.layers.push_back(layer.name);
+    }
+  }
+  for (const auto &u : hw.nameListProperty("usb")) {
+    id.usbIds.push_back(toUpperStr(u));
+  }
+  return id;
+}
+
+BoardCheckResult checkConnectedBoard(const TargetBoardIdentity &target,
+                                     const std::vector<ProbedDevice> &connected,
+                                     const std::string &requestedPort) {
+  BoardCheckResult res;
+
+  if (!requestedPort.empty()) {
+    const std::string upperPort = toUpperStr(requestedPort);
+    for (const auto &dev : connected) {
+      if (toUpperStr(dev.port) != upperPort) {
+        continue;
+      }
+      if (deviceMatchesTarget(dev, target)) {
+        res.status = BoardCheckStatus::Matched;
+        res.matchedDevice = dev;
+        res.message = describeProbedDevice(dev);
+        return res;
+      }
+      if (deviceIsIdentifiable(dev)) {
+        res.status = BoardCheckStatus::Mismatch;
+        res.message = "connected board mismatch on " + dev.port +
+                      ": expected " + describeTarget(target) +
+                      ", but detected " + describeProbedDevice(dev);
+        return res;
+      }
+      res.status = BoardCheckStatus::Inconclusive;
+      res.message = "device on " + dev.port + " could not be identified";
+      return res;
+    }
+    res.status = BoardCheckStatus::Inconclusive;
+    res.message = "requested port " + requestedPort + " was not identified";
+    return res;
+  }
+
+  // No specific port requested: check if any connected device matches target.
+  std::optional<ProbedDevice> bestMatch;
+  for (const auto &dev : connected) {
+    if (!deviceMatchesTarget(dev, target)) {
+      continue;
+    }
+    if (!bestMatch || (dev.confirmed && !bestMatch->confirmed)) {
+      bestMatch = dev;
+    }
+  }
+  if (bestMatch) {
+    res.status = BoardCheckStatus::Matched;
+    res.matchedDevice = *bestMatch;
+    res.message = describeProbedDevice(*bestMatch);
+    return res;
+  }
+
+  // No matching device found: report a mismatch if identifiable non-matching
+  // board(s) are connected.
+  std::vector<std::string> detectedDescriptions;
+  for (const auto &dev : connected) {
+    if (deviceIsIdentifiable(dev)) {
+      detectedDescriptions.push_back(describeProbedDevice(dev));
+    }
+  }
+  if (!detectedDescriptions.empty()) {
+    std::ostringstream msg;
+    msg << "connected board mismatch: expected " << describeTarget(target)
+        << ", but detected ";
+    for (size_t i = 0; i < detectedDescriptions.size(); ++i) {
+      if (i > 0) {
+        msg << "; ";
+      }
+      msg << detectedDescriptions[i];
+    }
+    res.status = BoardCheckStatus::Mismatch;
+    res.message = msg.str();
+    return res;
+  }
+
+  res.status = BoardCheckStatus::Inconclusive;
+  res.message = "no identifiable board detected";
+  return res;
+}
+
+bool verifyConnectedBoardForFlash(const ResolvedHardware &hw,
+                                  const BoardBuildOptions &opts,
+                                  const std::string &strideRoot,
+                                  std::ostream &out, std::ostream &err) {
+  if (opts.noBoardCheck) {
+    return true;
+  }
+
+  ProbeOptions probeOpts;
+  probeOpts.strideRoot = strideRoot;
+  probeOpts.activeProbe = true;
+  probeOpts.verbose = opts.verbose;
+
+  const std::vector<ProbedDevice> connected =
+      probeConnectedDevices(probeOpts, opts.verbose ? &out : nullptr);
+  const BoardCheckResult result = checkConnectedBoard(
+      targetIdentityFromHardware(hw), connected, opts.serialPort);
+
+  if (result.status == BoardCheckStatus::Mismatch) {
+    err << "stride: error: " << result.message << "\n"
+        << "hint: connect " << hw.name()
+        << ", pass --boardOverride=<Board>, or pass --no-board-check to "
+           "bypass this check.\n";
+    return false;
+  }
+  if (opts.verbose) {
+    if (result.status == BoardCheckStatus::Matched) {
+      out << "Verified connected board: " << result.message << "\n";
+    } else {
+      out << "Board check inconclusive (" << result.message
+          << "); proceeding with flash.\n";
+    }
+  }
+  return true;
 }
 
 } // namespace strd

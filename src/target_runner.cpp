@@ -299,7 +299,9 @@ void printUnifiedHelp(std::ostream &os, const std::string &mode) {
        << "  --probe-interface=<cfg>  Override OpenOCD probe interface config "
           "(implies --probe)\n"
        << "  --no-prompt              Do not prompt interactively for BOOTSEL "
-          "or downloads\n";
+          "or downloads\n"
+       << "  --no-board-check         Skip checking that the connected board "
+          "matches the target\n";
   }
   os << "  --build-dir=<dir>        Directory for intermediate artifacts\n"
      << "  -O0, -O1, -O2, -O3, -Os, -Oz\n"
@@ -387,6 +389,13 @@ bool parseUnifiedOptions(const std::vector<std::string> &args,
       opts.useProbe = true;
     } else if (arg == "--no-prompt") {
       opts.noPrompt = true;
+    } else if (arg == "--no-board-check") {
+      if (mode == "build") {
+        err << "stride: error: '--no-board-check' only applies to uploading; "
+               "use 'stride flash' or 'stride run'\n";
+        return false;
+      }
+      opts.noBoardCheck = true;
     } else if (nextVal("--build-dir", opts.buildDir)) {
     } else if (nextVal("--strideroot", opts.strideRoot)) {
     } else if (arg == "--upload" || arg == "--flash") {
@@ -735,6 +744,14 @@ bool uploadFirmwareWithRunner(const ResolvedHardware &hw,
     return false;
   }
 
+  if (method == "openocd") {
+    return flashWithOpenOcd(hw, elfPath, opts, strideRoot, out, err);
+  }
+
+  if (!verifyConnectedBoardForFlash(hw, opts, strideRoot, out, err)) {
+    return false;
+  }
+
   auto resolvePort = [&](std::string &outPort) -> bool {
     outPort = opts.serialPort;
     if (outPort.empty()) {
@@ -819,10 +836,6 @@ bool uploadFirmwareWithRunner(const ResolvedHardware &hw,
     out << "Uploaded " << hexPath.string() << " to " << hw.name() << " on "
         << port << " via arduino-cli\n";
     return true;
-  }
-
-  if (method == "openocd") {
-    return flashWithOpenOcd(hw, elfPath, opts, strideRoot, out, err);
   }
 
   if (method == "probe-rs") {

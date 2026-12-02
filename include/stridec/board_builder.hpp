@@ -36,6 +36,7 @@ struct BoardBuildOptions {
   bool useProbe = false;      // true when --probe or --probe-interface is passed
   bool upload = false;
   bool noPrompt = false;
+  bool noBoardCheck = false;  // skip pre-flash connected board verification
   bool verbose = false;
   bool strict = false;
   // Run CodeValidator after resolving; --no-validate turns it off

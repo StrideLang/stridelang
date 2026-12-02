@@ -5,10 +5,13 @@
 
 #include <cstdint>
 #include <iosfwd>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace strd {
+
+class ResolvedHardware;
 
 struct UsbDeviceInfo {
   std::string vidPid;      // Uppercase "VID:PID", e.g. "0483:374B"
@@ -76,6 +79,53 @@ std::string identifyPicoFromPicotoolOutput(const std::string &output);
 std::vector<ProbedDevice>
 probeConnectedDevices(const ProbeOptions &opts,
                       std::ostream *verboseOut = nullptr);
+
+// Runs `picotool info` and returns the identified Pico device ("RP2040" /
+// "RP2350"), or empty string if no Pico is detected or picotool fails.
+// When `responded` is non-null, sets it to true iff `picotool info` exited 0.
+std::string probePicoDeviceWithPicotool(const std::string &picotoolExe,
+                                        bool *responded = nullptr);
+
+struct TargetBoardIdentity {
+  std::string boardName;
+  std::vector<std::string> layers; // All layer names in ResolvedHardware::chain()
+  std::string deviceName;          // ResolvedHardware::layerName(HardwareKind::Device)
+  std::vector<std::string> usbIds; // Uppercase "VID:PID"
+};
+
+enum class BoardCheckStatus {
+  Matched,
+  Mismatch,
+  Inconclusive,
+};
+
+struct BoardCheckResult {
+  BoardCheckStatus status = BoardCheckStatus::Inconclusive;
+  std::string message;
+  std::optional<ProbedDevice> matchedDevice;
+};
+
+// Extracts board/device identity from resolved hardware metadata.
+TargetBoardIdentity targetIdentityFromHardware(const ResolvedHardware &hw);
+
+// Compares the target board/device against probed connected devices.
+// - Matched: a connected device matches the target (or requestedPort matches).
+// - Mismatch: connected device(s) (or requestedPort) positively identify as a
+//   different board/device and no connected device matches the target.
+// - Inconclusive: cannot determine (e.g. no identifiable devices connected,
+//   or an unknown USB-serial adapter).
+BoardCheckResult checkConnectedBoard(const TargetBoardIdentity &target,
+                                     const std::vector<ProbedDevice> &connected,
+                                     const std::string &requestedPort = "");
+
+// Probes connected devices and verifies that the right board is connected
+// before flashing whenever identification is possible. Returns false and
+// writes an error to `err` on a confirmed mismatch; returns true on match,
+// inconclusive result, or when opts.noBoardCheck is set.
+bool verifyConnectedBoardForFlash(const ResolvedHardware &hw,
+                                  const BoardBuildOptions &opts,
+                                  const std::string &strideRoot,
+                                  std::ostream &out, std::ostream &err);
 
 } // namespace strd
 

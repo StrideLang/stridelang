@@ -136,4 +136,151 @@ TEST(DeviceProbeTest, LoadsBoardCatalogFromStrideRoot) {
             it->usbIds.end());
 }
 
+TEST(DeviceProbeTest, BoardCheckMatchesExactAndRigOverlayBoards) {
+  const auto catalog = makeSampleCatalog();
+  const auto connected = strd::matchConnectedDevices(
+      {{"COM3", "2341:0043"}}, {{"2341:0043", "COM3", "Arduino Uno"}}, catalog);
+
+  strd::TargetBoardIdentity uno{
+      "ArduinoUno", {"ArduinoUno", "ATmega328P", "AVR5"}, "ATmega328P",
+      {"2341:0043", "1A86:7523"}};
+  const auto exactRes = strd::checkConnectedBoard(uno, connected);
+  EXPECT_EQ(exactRes.status, strd::BoardCheckStatus::Matched);
+  ASSERT_TRUE(exactRes.matchedDevice.has_value());
+  EXPECT_EQ(exactRes.matchedDevice->port, "COM3");
+
+  // Project rig overlaying ArduinoUno still matches the connected Uno.
+  strd::TargetBoardIdentity rig{
+      "BlinkRig", {"BlinkRig", "ArduinoUno", "ATmega328P", "AVR5"}, "ATmega328P",
+      {"2341:0043", "1A86:7523"}};
+  const auto rigRes = strd::checkConnectedBoard(rig, connected);
+  EXPECT_EQ(rigRes.status, strd::BoardCheckStatus::Matched);
+}
+
+TEST(DeviceProbeTest, BoardCheckDetectsWrongBoardMismatch) {
+  const auto catalog = makeSampleCatalog();
+  const auto connected = strd::matchConnectedDevices(
+      {{"COM4", "2341:0010"}}, {{"2341:0010", "COM4", "Arduino Mega"}}, catalog);
+
+  strd::TargetBoardIdentity uno{
+      "ArduinoUno", {"ArduinoUno", "ATmega328P", "AVR5"}, "ATmega328P",
+      {"2341:0043", "1A86:7523"}};
+  const auto res = strd::checkConnectedBoard(uno, connected);
+  EXPECT_EQ(res.status, strd::BoardCheckStatus::Mismatch);
+  EXPECT_NE(res.message.find("ArduinoUno"), std::string::npos) << res.message;
+  EXPECT_NE(res.message.find("ArduinoMega2560"), std::string::npos) << res.message;
+}
+
+TEST(DeviceProbeTest, BoardCheckDetectsPicoVsPico2Mismatch) {
+  const auto catalog = makeSampleCatalog();
+  const auto connected = strd::matchConnectedDevices(
+      {}, {{"2E8A:0003", "", "RP2 Boot"}}, catalog);
+
+  strd::TargetBoardIdentity pico2{
+      "RaspberryPiPico2", {"RaspberryPiPico2", "RP2350", "CortexM33"}, "RP2350",
+      {"2E8A:000F", "2E8A:0009"}};
+  const auto res = strd::checkConnectedBoard(pico2, connected);
+  EXPECT_EQ(res.status, strd::BoardCheckStatus::Mismatch);
+  EXPECT_NE(res.message.find("RaspberryPiPico2"), std::string::npos) << res.message;
+  EXPECT_NE(res.message.find("RaspberryPiPico"), std::string::npos) << res.message;
+}
+
+TEST(DeviceProbeTest, BoardCheckDistinguishesStm32BoardsAfterOpenOcdProbe) {
+  const auto catalog = makeSampleCatalog();
+  auto connected = strd::matchConnectedDevices(
+      {{"COM6", "0483:374B"}}, {{"0483:374B", "COM6", "STLink"}}, catalog);
+  strd::applyProbedDeviceMatch(connected, "STM32G0B1RE", "openocd", catalog,
+                               "0483:");
+
+  strd::TargetBoardIdentity g0{
+      "NucleoG0B1RE", {"NucleoG0B1RE", "STM32G0B1RE", "CortexM0Plus"},
+      "STM32G0B1RE", {"0483:374B"}};
+  EXPECT_EQ(strd::checkConnectedBoard(g0, connected).status,
+            strd::BoardCheckStatus::Matched);
+
+  // Even though STM32F4Discovery shares ST-LINK VID:PID 0483:374B, the active
+  // OpenOCD probe identified STM32G0B1RE, so flashing F4 must fail.
+  strd::TargetBoardIdentity f4{
+      "STM32F4Discovery", {"STM32F4Discovery", "STM32F407VG", "CortexM4"},
+      "STM32F407VG", {"0483:3748", "0483:374B"}};
+  const auto f4Res = strd::checkConnectedBoard(f4, connected);
+  EXPECT_EQ(f4Res.status, strd::BoardCheckStatus::Mismatch);
+  EXPECT_NE(f4Res.message.find("STM32F4Discovery"), std::string::npos)
+      << f4Res.message;
+  EXPECT_NE(f4Res.message.find("NucleoG0B1RE"), std::string::npos)
+      << f4Res.message;
+}
+
+TEST(DeviceProbeTest, BoardCheckAllowsSharedStm32F76xSiliconIdcode) {
+  const auto catalog = makeSampleCatalog();
+  auto connected = strd::matchConnectedDevices(
+      {{"COM6", "0483:374B"}}, {{"0483:374B", "COM6", "STLink"}}, catalog);
+  // DEV_ID 0x451 is shared by STM32F767ZI and STM32F769BI (SaturnM7).
+  strd::applyProbedDeviceMatch(connected, "STM32F767ZI", "openocd", catalog,
+                               "0483:");
+
+  strd::TargetBoardIdentity saturn{
+      "SaturnM7", {"SaturnM7", "STM32F769BI", "CortexM7"}, "STM32F769BI", {}};
+  EXPECT_EQ(strd::checkConnectedBoard(saturn, connected).status,
+            strd::BoardCheckStatus::Matched);
+}
+
+TEST(DeviceProbeTest, BoardCheckHandlesSharedVidPidAndUnknownAdapters) {
+  const auto catalog = makeSampleCatalog();
+  // CH340 clone (1A86:7523) is a candidate for both ArduinoUno and ArduinoMega2560.
+  const auto ch340 = strd::matchConnectedDevices(
+      {{"COM5", "1A86:7523"}}, {{"1A86:7523", "COM5", "USB-SERIAL CH340"}},
+      catalog);
+
+  strd::TargetBoardIdentity uno{
+      "ArduinoUno", {"ArduinoUno", "ATmega328P", "AVR5"}, "ATmega328P",
+      {"2341:0043", "1A86:7523"}};
+  EXPECT_EQ(strd::checkConnectedBoard(uno, ch340).status,
+            strd::BoardCheckStatus::Matched);
+
+  strd::TargetBoardIdentity pico{
+      "RaspberryPiPico", {"RaspberryPiPico", "RP2040", "CortexM0Plus"},
+      "RP2040", {"2E8A:0003", "2E8A:000A"}};
+  EXPECT_EQ(strd::checkConnectedBoard(pico, ch340).status,
+            strd::BoardCheckStatus::Mismatch);
+
+  // Unknown FTDI serial adapter cannot be identified -> Inconclusive (do not block).
+  const auto unknown = strd::matchConnectedDevices(
+      {{"COM9", "0403:6001"}}, {{"0403:6001", "COM9", "FT232R"}}, catalog);
+  EXPECT_EQ(strd::checkConnectedBoard(uno, unknown).status,
+            strd::BoardCheckStatus::Inconclusive);
+
+  // No connected devices at all -> Inconclusive (allows interactive BOOTSEL wait).
+  EXPECT_EQ(strd::checkConnectedBoard(pico, {}).status,
+            strd::BoardCheckStatus::Inconclusive);
+}
+
+TEST(DeviceProbeTest, BoardCheckChecksRequestedPortSpecifically) {
+  const auto catalog = makeSampleCatalog();
+  const auto connected = strd::matchConnectedDevices(
+      {{"COM3", "2341:0043"}, {"COM4", "2341:0010"}},
+      {{"2341:0043", "COM3", "Arduino Uno"},
+       {"2341:0010", "COM4", "Arduino Mega"}},
+      catalog);
+
+  strd::TargetBoardIdentity uno{
+      "ArduinoUno", {"ArduinoUno", "ATmega328P", "AVR5"}, "ATmega328P",
+      {"2341:0043", "1A86:7523"}};
+
+  // Without --port, ArduinoUno is present among connected boards -> Matched.
+  EXPECT_EQ(strd::checkConnectedBoard(uno, connected).status,
+            strd::BoardCheckStatus::Matched);
+  // With --port COM3 (the Uno) -> Matched.
+  EXPECT_EQ(strd::checkConnectedBoard(uno, connected, "COM3").status,
+            strd::BoardCheckStatus::Matched);
+  // With --port COM4 (the Mega) -> Mismatch even though Uno is on COM3.
+  const auto wrongPort = strd::checkConnectedBoard(uno, connected, "COM4");
+  EXPECT_EQ(wrongPort.status, strd::BoardCheckStatus::Mismatch);
+  EXPECT_NE(wrongPort.message.find("COM4"), std::string::npos)
+      << wrongPort.message;
+  // With --port COM99 (not in list) -> Inconclusive.
+  EXPECT_EQ(strd::checkConnectedBoard(uno, connected, "COM99").status,
+            strd::BoardCheckStatus::Inconclusive);
+}
+
 } // namespace

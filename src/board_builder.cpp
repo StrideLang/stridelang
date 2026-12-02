@@ -1,4 +1,5 @@
 #include "stridec/board_builder.hpp"
+#include "stridec/device_probe.hpp"
 
 #include "stride/parser/ast.h"
 #include "stride/parser/declarationnode.h"
@@ -1253,6 +1254,10 @@ bool flashWithOpenOcd(const ResolvedHardware &hw,
     return false;
   }
 
+  if (!verifyConnectedBoardForFlash(hw, opts, strideRoot, out, err)) {
+    return false;
+  }
+
   const std::string elfGeneric = elfPath.generic_string();
   std::vector<std::string> args;
   const std::filesystem::path openocdDir =
@@ -1317,8 +1322,13 @@ bool flashWithOpenOcd(const ResolvedHardware &hw,
 bool flashPicoWithPicotool(const std::filesystem::path &uf2Path,
                            const ResolvedHardware &hw,
                            const BoardBuildOptions &opts,
+                           const std::string &strideRoot,
                            const std::string &picotoolExe, std::ostream &out,
                            std::ostream &err) {
+  if (!verifyConnectedBoardForFlash(hw, opts, strideRoot, out, err)) {
+    return false;
+  }
+
   auto tryLoad = [&]() {
     return runSubprocess(picotoolExe, {"load", "-f", "-x", uf2Path.string()},
                          opts.verbose, out) == 0;
@@ -1345,9 +1355,24 @@ bool flashPicoWithPicotool(const std::filesystem::path &uf2Path,
       << "\nWaiting for board (press Ctrl+C to cancel)..." << std::endl;
 
   constexpr int kMaxWaitSeconds = 60;
+  const std::string targetDevice = hw.layerName(HardwareKind::Device);
   for (int i = 0; i < kMaxWaitSeconds * 2; ++i) {
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
-    if (runSubprocess(picotoolExe, {"info"}, /*verbose=*/false, out) == 0) {
+    bool responded = false;
+    const std::string detectedDevice =
+        probePicoDeviceWithPicotool(picotoolExe, &responded);
+    if (responded) {
+      if (!opts.noBoardCheck && !detectedDevice.empty() &&
+          !targetDevice.empty() &&
+          toUpper(detectedDevice) != toUpper(targetDevice)) {
+        err << "stride: error: connected board mismatch: expected " << hw.name()
+            << " (" << targetDevice << "), but detected " << detectedDevice
+            << " via picotool\n"
+            << "hint: connect " << hw.name()
+            << ", pass --boardOverride=<Board>, or pass --no-board-check to "
+               "bypass this check.\n";
+        return false;
+      }
       if (tryLoad()) {
         out << "Uploaded " << uf2Path.string() << " to " << hw.name() << "\n";
         return true;
@@ -1661,18 +1686,26 @@ bool buildAndUploadPicoFirmware(const BoardBuildOptions &opts,
       return flashWithOpenOcd(hw, elfPath, opts, strideRoot, out, err);
     }
     if (useAuto) {
+      if (!verifyConnectedBoardForFlash(hw, opts, strideRoot, out, err)) {
+        return false;
+      }
+      BoardBuildOptions checkedOpts = opts;
+      checkedOpts.noBoardCheck = true;
       // Prefer OpenOCD SWD when an OpenOCD binary is already available, else picotool.
       if (!findTool("openocd", "OpenOCD", strideRoot).empty() ||
           !findCachedOpenOcd(strideToolsCacheDir() / "openocd").empty()) {
-        if (flashWithOpenOcd(hw, elfPath, opts, strideRoot, out, err)) {
+        if (flashWithOpenOcd(hw, elfPath, checkedOpts, strideRoot, out, err)) {
           return true;
         }
       }
       if (picotoolExe.empty()) {
-        return flashWithOpenOcd(hw, elfPath, opts, strideRoot, out, err);
+        return flashWithOpenOcd(hw, elfPath, checkedOpts, strideRoot, out, err);
       }
+      return flashPicoWithPicotool(uf2Path, hw, checkedOpts, strideRoot,
+                                   picotoolExe, out, err);
     }
-    return flashPicoWithPicotool(uf2Path, hw, opts, picotoolExe, out, err);
+    return flashPicoWithPicotool(uf2Path, hw, opts, strideRoot, picotoolExe,
+                                 out, err);
   }
   return true;
 }
@@ -2447,7 +2480,8 @@ void printBoardBuildHelp(std::ostream &os, bool upload) {
        << "  --probe                  Flash using the board's debug probe (e.g. OpenOCD/SWD)\n"
        << "  --upload-method=<name>   Override board upload method (picotool, openocd, swd, probe-rs, auto, ...)\n"
        << "  --probe-interface=<cfg>  Override OpenOCD probe interface config (implies --probe)\n"
-       << "  --no-prompt              Do not prompt interactively for BOOTSEL or downloads\n";
+       << "  --no-prompt              Do not prompt interactively for BOOTSEL or downloads\n"
+       << "  --no-board-check         Skip checking that the connected board matches the target\n";
   }
   os << "  --build-dir=<dir>        Directory for intermediate artifacts\n"
      << "  -O0, -O1, -O2, -O3, -Os, -Oz\n"
@@ -2528,6 +2562,12 @@ int runBoardBuild(const std::vector<std::string> &args,
       opts.useProbe = true;
     } else if (arg == "--no-prompt") {
       opts.noPrompt = true;
+    } else if (arg == "--no-board-check") {
+      if (!upload) {
+        err << "stride: error: '--no-board-check' only applies to uploading; use 'stride flash'\n";
+        return 1;
+      }
+      opts.noBoardCheck = true;
     } else if (nextVal("--build-dir", opts.buildDir)) {
     } else if (nextVal("--strideroot", opts.strideRoot)) {
     } else if (arg == "--upload" || arg == "--flash") {

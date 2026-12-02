@@ -54,6 +54,7 @@ The board is looked up next to the program first, so a project can keep its wiri
 | `--probe` | `stride flash` only. Flash via SWD debug probe using OpenOCD (auto-downloads OpenOCD into `~/.stride/tools/openocd` if missing). |
 | `--upload-method=<picotool\|swd\|auto>` | `stride flash` only. Select upload method (`picotool` USB, `swd` OpenOCD, or `auto`). |
 | `--no-prompt` | Disable interactive prompts (e.g. BOOTSEL preparation or OpenOCD download confirmation). |
+| `--no-board-check` | `stride flash` only. Skip verifying that the connected board matches the target before flashing. |
 | `--strict` | Make a String write that can be cut off an error. |
 | `--no-validate` | Skip the program checks run after resolving (see [Program checks](#program-checks)). |
 | `--build-dir=<dir>`, `--build-dir <dir>` | Directory for intermediate artifacts (`<stem>.o`, `stride_board.h`, runtime `.o`). Defaults to `<outDir>/<stem>_build`. |
