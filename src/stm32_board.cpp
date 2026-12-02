@@ -3,6 +3,7 @@
 #include "stride/stridegen/clocktree.hpp"
 #include "stride/stridegen/hardwareresolver.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <sstream>
 
@@ -87,7 +88,8 @@ bool resolvePin(const ResolvedHardware &hw, const std::string &role,
 }
 
 bool resolveConsole(const ResolvedHardware &hw, const Stm32Clocks &clock,
-                    Stm32Console &console, std::string &error) {
+                    Stm32Console &console, std::vector<std::string> &warnings,
+                    std::string &error) {
   if (!hw.hasProperty("console")) {
     return true; // no console (or a board's console: none): Print goes nowhere
   }
@@ -117,20 +119,15 @@ bool resolveConsole(const ResolvedHardware &hw, const Stm32Clocks &clock,
             "\" (it knows stm32.usart.v1, v2 and v3)";
     return false;
   }
-  console.clock = usart->clock;
-  const ClockNode *node = clock.tree.node(usart->clock);
-  if (!node) {
-    error = hw.name() + ": " + console.peripheral +
-            " names no clock: its device must give the clockTree node that "
-            "clocks it (clock: Pclk1)";
+  const PeripheralClock pclk =
+      peripheralClock(hw, clock.tree, console.peripheral);
+  if (!pclk.ok) {
+    error = pclk.error;
     return false;
   }
-  if (!node->hz) {
-    error = hw.name() + ": " + console.peripheral + "'s clock " + node->name +
-            " has no clock: " + node->why;
-    return false;
-  }
-  console.clockHz = *node->hz;
+  warnings.insert(warnings.end(), pclk.warnings.begin(), pclk.warnings.end());
+  console.clock = pclk.node;
+  console.clockHz = pclk.hz;
   console.base = *usart->base;
   console.enableRegister = *usart->enableRegister;
   console.enableBit = usart->enableBit;
@@ -144,7 +141,7 @@ bool resolveConsole(const ResolvedHardware &hw, const Stm32Clocks &clock,
   console.alternateFunction = *af;
   if (console.baud <= 0 || console.clockHz / console.baud < 16) {
     error = hw.name() + ": " + console.peripheral + " can't run at " +
-            std::to_string(console.baud) + " baud from " + node->name + " " +
+            std::to_string(console.baud) + " baud from " + pclk.node + " " +
             hz(console.clockHz);
     return false;
   }
@@ -169,8 +166,22 @@ bool resolveStm32Board(const ResolvedHardware &hw, Stm32Board &out,
     error = hw.name() + " needs memory: { flash: <bytes> ram: <bytes> }";
     return false;
   }
-  return resolveClock(hw, out.clock, error) &&
-         resolveConsole(hw, out.clock, out.console, error);
+  if (!resolveClock(hw, out.clock, error) ||
+      !resolveConsole(hw, out.clock, out.console, out.warnings, error)) {
+    return false;
+  }
+  // One warning per crystal, however many clocks come through it; the core
+  // clock's (clock.tree.warnings) are reported with the core clock.
+  const auto &core = out.clock.tree.warnings;
+  std::vector<std::string> unique;
+  for (const auto &w : out.warnings) {
+    if (std::find(core.begin(), core.end(), w) == core.end() &&
+        std::find(unique.begin(), unique.end(), w) == unique.end()) {
+      unique.push_back(w);
+    }
+  }
+  out.warnings = std::move(unique);
+  return true;
 }
 
 std::string stm32BoardHeader(const ResolvedHardware &hw,

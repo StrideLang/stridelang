@@ -54,6 +54,9 @@ struct Stm32Board {
   int64_t ramBytes = 0;
   Stm32Clocks clock;
   Stm32Console console;
+  // Peripheral clocks (console, I2C) that come through a crystal the board
+  // fits only on a condition, besides the core clock's own (clock.tree).
+  std::vector<std::string> warnings;
 };
 
 // False with a message naming the board and property when the data is

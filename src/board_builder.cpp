@@ -1742,6 +1742,9 @@ bool buildAndUploadStm32Firmware(const BoardBuildOptions &opts,
     err << "stride: error: " << boardError << "\n";
     return false;
   }
+  for (const auto &warning : board.warnings) {
+    err << "stride: warning: " << warning << "\n";
+  }
   const std::filesystem::path boardHeaderPath = workDir / "stride_board.h";
   {
     std::ofstream header(boardHeaderPath, std::ios::binary);
@@ -2103,6 +2106,9 @@ bool buildBoardFirmware(const BoardBuildOptions &opts, std::ostream &out,
     return false;
   }
   const int64_t clockHz = *core.hz;
+  for (const auto &warning : core.warnings) {
+    err << "stride: warning: " << warning << "\n";
+  }
 
   const FrameworkRuntime frameworkRuntime = findFrameworkRuntime(
       strideRoot, spec.frameworkName, spec.frameworkVersion);
