@@ -403,6 +403,9 @@ function(stride_add_library LIB_NAME)
     endif()
 
     add_library(${LIB_NAME} ${LIB_TYPE} "${OUT_OBJ}" "${OUT_HDR}")
+    if(NOT LIB_TYPE STREQUAL "OBJECT")
+        set_target_properties(${LIB_NAME} PROPERTIES LINKER_LANGUAGE C)
+    endif()
     target_include_directories(${LIB_NAME} PUBLIC "${GEN_INC_DIR}")
 
     set(LINK_VIS "PUBLIC")
