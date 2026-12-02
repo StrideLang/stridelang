@@ -1643,7 +1643,7 @@ int handleSetupVscode(const std::string &strideRoot) {
 } // namespace
 
 #ifndef STRIDE_VERSION
-#define STRIDE_VERSION "0.1.0"
+#define STRIDE_VERSION "0.2.0"
 #endif
 
 int main(int argc, char *argv[]) {

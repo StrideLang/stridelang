@@ -118,7 +118,7 @@ void printHelp(std::ostream &os, const char *progName) {
 }
 
 #ifndef STRIDE_VERSION
-#define STRIDE_VERSION "0.1.0"
+#define STRIDE_VERSION "0.2.0"
 #endif
 
 void printVersion(std::ostream &os) {
