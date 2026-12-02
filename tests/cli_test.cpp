@@ -1057,14 +1057,33 @@ TEST_F(StridecDriverTest, RaspberryPiPicoEventDomainBoardHeaderAndFirmwareBuild)
             std::string::npos)
       << header;
 
-  std::filesystem::path uf2Out = tempDir / "pico_event_prog.uf2";
-  strd::BoardBuildOptions bopts;
-  bopts.inputFile = progFile.string();
-  bopts.outputFile = uf2Out.string();
-  bopts.buildDir = (tempDir / "build").string();
-  bopts.strideRoot = strideRoot;
-  EXPECT_TRUE(strd::buildBoardFirmware(bopts, out, err)) << err.str();
-  EXPECT_TRUE(std::filesystem::exists(uf2Out));
+  auto hasPicoSdk = [&]() -> bool {
+    if (const char *env = std::getenv("PICO_SDK_PATH")) {
+      if (*env && std::filesystem::exists(env)) {
+        return true;
+      }
+    }
+    const char *home = std::getenv("USERPROFILE");
+    if (!home) {
+      home = std::getenv("HOME");
+    }
+    if (home && std::filesystem::exists(std::filesystem::path(home) / ".pico-sdk" / "sdk")) {
+      return true;
+    }
+    return false;
+  }();
+
+  if (hasPicoSdk) {
+    std::filesystem::path uf2Out = tempDir / "pico_event_prog.uf2";
+    strd::BoardBuildOptions bopts;
+    bopts.inputFile = progFile.string();
+    bopts.outputFile = uf2Out.string();
+    bopts.buildDir = (tempDir / "build").string();
+    bopts.strideRoot = strideRoot;
+    bopts.noPrompt = true;
+    EXPECT_TRUE(strd::buildBoardFirmware(bopts, out, err)) << err.str();
+    EXPECT_TRUE(std::filesystem::exists(uf2Out));
+  }
 
   std::filesystem::remove_all(tempDir, ec);
 }
