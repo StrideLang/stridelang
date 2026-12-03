@@ -1719,6 +1719,7 @@ bool buildAndUploadStm32Firmware(const BoardBuildOptions &opts,
                                  const std::filesystem::path &outPath,
                                  const std::filesystem::path &elfPath,
                                  const std::filesystem::path &hexPath,
+                                 const ASTNode &compiledTree,
                                  std::ostream &out, std::ostream &err) {
   auto findArmTool = [&](const std::string &toolName,
                          const std::string &subDir,
@@ -1771,7 +1772,19 @@ bool buildAndUploadStm32Firmware(const BoardBuildOptions &opts,
   // Everything about the chip and board comes from its Stride data.
   Stm32Board board;
   std::string boardError;
-  if (!resolveStm32Board(hw, board, boardError)) {
+  std::set<std::string> activeI2cPorts;
+  if (compiledTree) {
+    if (auto prop = compiledTree->getCompilerProperty("activeI2cPorts");
+        prop && prop->getNodeType() == AST::List) {
+      for (const auto &item : prop->getChildren()) {
+        std::string name = ASTQuery::valueText(item);
+        if (!name.empty()) {
+          activeI2cPorts.insert(name);
+        }
+      }
+    }
+  }
+  if (!resolveStm32Board(hw, board, boardError, &activeI2cPorts)) {
     err << "stride: error: " << boardError << "\n";
     return false;
   }
@@ -1825,6 +1838,46 @@ bool buildAndUploadStm32Firmware(const BoardBuildOptions &opts,
       "-DSTRIDE_STRING_RUNTIME=" + std::filesystem::absolute(stringSrc).string(),
       "-DSTRIDE_JIT_INCLUDE_DIR=" +
           std::filesystem::absolute(rtDir).generic_string()};
+  {
+    std::vector<std::string> extraSources;
+    bool needV1 = false;
+    bool needV2 = false;
+    for (const auto &bus : board.i2cBuses) {
+      if (!bus.active) {
+        continue;
+      }
+      if (bus.ipVersion == 1) {
+        needV1 = true;
+      } else if (bus.ipVersion == 2) {
+        needV2 = true;
+      }
+    }
+    if (needV1 || needV2) {
+      const std::filesystem::path i2cDriverDir =
+          std::filesystem::path(strideRoot) / "drivers" / "i2c";
+      extraSources.push_back(
+          std::filesystem::absolute(i2cDriverDir / "stm32_i2c_dispatch.c")
+              .generic_string());
+      if (needV1) {
+        extraSources.push_back(
+            std::filesystem::absolute(i2cDriverDir / "stm32.i2c.v1.c")
+                .generic_string());
+      }
+      if (needV2) {
+        extraSources.push_back(
+            std::filesystem::absolute(i2cDriverDir / "stm32.i2c.v2.c")
+                .generic_string());
+      }
+    }
+    std::string joinedSources;
+    for (size_t i = 0; i < extraSources.size(); ++i) {
+      if (i > 0) {
+        joinedSources += ";";
+      }
+      joinedSources += extraSources[i];
+    }
+    configArgs.push_back("-DSTRIDE_EXTRA_RUNTIME_SOURCES=" + joinedSources);
+  }
   if (!ninjaExe.empty()) {
     configArgs.push_back("-G");
     configArgs.push_back("Ninja");
@@ -2142,6 +2195,18 @@ bool buildBoardFirmware(const BoardBuildOptions &opts, std::ostream &out,
   for (const auto &warning : core.warnings) {
     err << "stride: warning: " << warning << "\n";
   }
+  // The console's clock against its peripheral's needs at the board's baud
+  // rate, on every platform: the needs are data (clockNeed { per: "baud" }).
+  if (const std::string console = hw->recordString("console", "peripheral", "");
+      !console.empty() && hasClockTree(*hw)) {
+    const int64_t baud = hw->recordInt("console", "baud").value_or(115200);
+    const PeripheralClock pclk = peripheralClock(
+        *hw, evaluateClockTree(*hw), console, {{"baud", baud}});
+    if (!pclk.ok) {
+      err << "stride: error: " << pclk.error << "\n";
+      return false;
+    }
+  }
 
   const FrameworkRuntime frameworkRuntime = findFrameworkRuntime(
       strideRoot, spec.frameworkName, spec.frameworkVersion);
@@ -2318,7 +2383,7 @@ bool buildBoardFirmware(const BoardBuildOptions &opts, std::ostream &out,
   if (hasCmakeRuntime) {
     if (frameworkRuntime.builder == "Stm32") {
       return buildAndUploadStm32Firmware(opts, spec, *hw, strideRoot, workDir,
-                                         progObj, outPath, elfPath, hexPath,
+                                         progObj, outPath, elfPath, hexPath, compiledTree,
                                          out, err);
     }
     return buildAndUploadPicoFirmware(opts, spec, *hw, strideRoot, workDir,

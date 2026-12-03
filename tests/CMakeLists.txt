@@ -20,6 +20,7 @@ add_executable(stridelang_tests
     command_flasher_test.cpp
     device_probe_test.cpp
     cross_compile_test.cpp
+    stm32_i2c_board_test.cpp
 )
 
 target_link_libraries(stridelang_tests PRIVATE

@@ -4,6 +4,7 @@
 #include "stride/stridegen/hardwareresolver.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <sstream>
 
@@ -149,10 +150,263 @@ bool resolveConsole(const ResolvedHardware &hw, const Stm32Clocks &clock,
          resolvePin(hw, "rx", console.rx, error);
 }
 
+bool resolveNamedPin(const ResolvedHardware &hw, const std::string &context,
+                     const std::string &label, Stm32ConsolePin &pin,
+                     std::string &error) {
+  pin.label = label;
+  auto boardPin = label.empty() ? std::nullopt : hw.boardPin(label);
+  if (!boardPin) {
+    error = hw.name() + ": " + context +
+            (label.empty() ? " is missing"
+                           : " names no pin of the board: " + label);
+    return false;
+  }
+  auto port = hw.gpioPort(boardPin->port);
+  if (!port || !port->base || !port->enableRegister) {
+    error = hw.name() + ": " + context + " is on port " + boardPin->port +
+            ", which needs a base address and a clockGate";
+    return false;
+  }
+  pin.portBase = *port->base;
+  pin.bit = boardPin->bit;
+  pin.enableRegister = *port->enableRegister;
+  pin.enableBit = port->enableBit;
+  return true;
+}
+
+// Compute stm32.i2c.v1 (F1/F2/F4) CR2.FREQ, CCR, TRISE at compile time.
+bool computeStm32I2cV1Timing(int64_t clockHz, int64_t speedHz,
+                             Stm32I2cBus &bus, std::string &error) {
+  const int64_t freqMhz = clockHz / 1000000;
+  if (freqMhz < 2 || freqMhz > 50) {
+    error = bus.name + " (" + bus.peripheral + "): stm32.i2c.v1 requires " +
+            bus.clock + " in 2..50 MHz (got " + hz(clockHz) + ")";
+    return false;
+  }
+  if (speedHz <= 0 || speedHz > 400000) {
+    error = bus.name + " (" + bus.peripheral +
+            "): stm32.i2c.v1 supports speeds up to 400 kHz (got " +
+            hz(speedHz) + ")";
+    return false;
+  }
+  bus.v1FreqMhz = static_cast<uint32_t>(freqMhz);
+  if (speedHz <= 100000) {
+    // Standard mode: T_high = T_low = CCR * T_pclk1, min CCR = 4.
+    int64_t ccr = (clockHz + speedHz) / (2 * speedHz);
+    if (ccr < 4) {
+      ccr = 4;
+    }
+    if (ccr > 0xFFF) {
+      error = bus.name + " (" + bus.peripheral + "): cannot reach " +
+              hz(speedHz) + " from " + bus.clock + " " + hz(clockHz);
+      return false;
+    }
+    bus.v1Ccr = static_cast<uint32_t>(ccr);
+    bus.v1Trise = static_cast<uint32_t>(std::min<int64_t>(63, freqMhz + 1));
+  } else {
+    // Fast mode (DUTY=0, T_low/T_high = 2): min PCLK1 = 4 MHz.
+    if (freqMhz < 4) {
+      error = bus.name + " (" + bus.peripheral +
+              "): stm32.i2c.v1 Fast-mode requires " + bus.clock +
+              " >= 4 MHz (got " + hz(clockHz) + ")";
+      return false;
+    }
+    int64_t ccr = (clockHz + (3 * speedHz) / 2) / (3 * speedHz);
+    if (ccr < 1) {
+      ccr = 1;
+    }
+    if (ccr > 0xFFF) {
+      error = bus.name + " (" + bus.peripheral + "): cannot reach " +
+              hz(speedHz) + " from " + bus.clock + " " + hz(clockHz);
+      return false;
+    }
+    bus.v1Ccr = 0x8000u | static_cast<uint32_t>(ccr);
+    bus.v1Trise = static_cast<uint32_t>(
+        std::min<int64_t>(63, (freqMhz * 300) / 1000 + 1));
+  }
+  return true;
+}
+
+// Compute stm32.i2c.v2 (F0/F3/F7/G0/L4/H7) I2C_TIMINGR at compile time.
+bool computeStm32I2cV2Timing(int64_t clockHz, int64_t speedHz,
+                             Stm32I2cBus &bus, std::string &error) {
+  if (clockHz <= 0 || speedHz <= 0 || speedHz > 1000000) {
+    error = bus.name + " (" + bus.peripheral +
+            "): stm32.i2c.v2 supports speeds up to 1 MHz (got " + hz(speedHz) +
+            ")";
+    return false;
+  }
+
+  // I2C specification minimums (nanoseconds).
+  double tLowMinNs = 4700.0;
+  double tHighMinNs = 4000.0;
+  double tSuDatNs = 250.0;
+  double tRiseFallEstNs = 150.0;
+  double lowRatio = 0.53;
+  if (speedHz > 400000) {
+    tLowMinNs = 500.0;
+    tHighMinNs = 260.0;
+    tSuDatNs = 50.0;
+    tRiseFallEstNs = 60.0;
+    lowRatio = 0.64;
+  } else if (speedHz > 100000) {
+    tLowMinNs = 1300.0;
+    tHighMinNs = 600.0;
+    tSuDatNs = 100.0;
+    tRiseFallEstNs = 100.0;
+    lowRatio = 0.64;
+  }
+
+  const double tClkNs = 1e9 / static_cast<double>(clockHz);
+  const double targetPeriodNs = 1e9 / static_cast<double>(speedHz);
+  // Analog filter (~50 ns) + 2..3 sync cycles overhead per SCL period.
+  const double syncOverheadNs = 2.0 * (50.0 + 2.5 * tClkNs) + tRiseFallEstNs;
+
+  bool found = false;
+  double bestRelErr = 1e9;
+  uint32_t bestTimingr = 0;
+
+  for (int presc = 0; presc <= 15; ++presc) {
+    const double tPrescNs = static_cast<double>(presc + 1) * tClkNs;
+    const double availNs = targetPeriodNs - syncOverheadNs;
+    if (availNs <= 2.0 * tPrescNs) {
+      continue;
+    }
+    int scll = static_cast<int>(std::round((availNs * lowRatio) / tPrescNs)) - 1;
+    int sclh =
+        static_cast<int>(std::round((availNs * (1.0 - lowRatio)) / tPrescNs)) -
+        1;
+    const int minScll =
+        std::max(0, static_cast<int>(std::ceil(tLowMinNs / tPrescNs)) - 1);
+    const int minSclh =
+        std::max(0, static_cast<int>(std::ceil(tHighMinNs / tPrescNs)) - 1);
+    if (scll < minScll) {
+      scll = minScll;
+    }
+    if (sclh < minSclh) {
+      sclh = minSclh;
+    }
+    if (scll > 255 || sclh > 255) {
+      continue;
+    }
+    int scldel =
+        std::max(1, static_cast<int>(std::ceil((tSuDatNs + 100.0) / tPrescNs)) -
+                        1);
+    if (scldel > 15) {
+      continue;
+    }
+    int sdadel = std::clamp(
+        static_cast<int>(std::round(tSuDatNs / (2.0 * tPrescNs))), 1, 15);
+
+    const double actualPeriodNs =
+        syncOverheadNs + static_cast<double>(scll + sclh + 2) * tPrescNs;
+    const double actualSpeed = 1e9 / actualPeriodNs;
+    const double relErr =
+        std::abs(actualSpeed - static_cast<double>(speedHz)) /
+        static_cast<double>(speedHz);
+    if (!found || relErr < bestRelErr) {
+      found = true;
+      bestRelErr = relErr;
+      bestTimingr = (static_cast<uint32_t>(presc) << 28) |
+                    (static_cast<uint32_t>(scldel) << 20) |
+                    (static_cast<uint32_t>(sdadel) << 16) |
+                    (static_cast<uint32_t>(sclh) << 8) |
+                    static_cast<uint32_t>(scll);
+    }
+  }
+
+  if (!found || bestRelErr > 0.15) {
+    error = bus.name + " (" + bus.peripheral + "): cannot compute stm32.i2c.v2 "
+            "TIMINGR for " +
+            hz(speedHz) + " from " + bus.clock + " " + hz(clockHz);
+    return false;
+  }
+  bus.v2Timingr = bestTimingr;
+  return true;
+}
+
+bool resolveI2cBuses(const ResolvedHardware &hw, const Stm32Clocks &clock,
+                     std::vector<Stm32I2cBus> &buses,
+                     const std::set<std::string> *activeI2cPorts,
+                     std::vector<std::string> &warnings, std::string &error) {
+  buses.clear();
+  for (const auto &port : hw.i2cPorts()) {
+    Stm32I2cBus bus;
+    bus.name = port.name;
+    bus.active = !activeI2cPorts || activeI2cPorts->count(port.name) > 0;
+    if (!bus.active) {
+      // Keep slot in table so busId indices stay aligned with hw.i2cPorts().
+      buses.push_back(std::move(bus));
+      continue;
+    }
+    if (port.software) {
+      error = hw.name() + ": i2cPort '" + port.name +
+              "' uses I2c::Software, which is not implemented in the STM32 "
+              "runtime yet";
+      return false;
+    }
+    bus.peripheral = port.controller;
+    auto periph = hw.peripheral(port.controller);
+    if (!periph || periph->kind != "i2c" || !periph->base ||
+        !periph->enableRegister) {
+      error = hw.name() + ": i2cPort '" + port.name + "' controller '" +
+              port.controller +
+              "' must be an i2c peripheral with @ base and clockGate";
+      return false;
+    }
+    if (periph->ip == "stm32.i2c.v1") {
+      bus.ipVersion = 1;
+    } else if (periph->ip == "stm32.i2c.v2") {
+      bus.ipVersion = 2;
+    } else {
+      error = hw.name() + ": STM32 runtime has no I2C driver for " +
+              periph->name + "'s ip \"" + periph->ip +
+              "\" (supports stm32.i2c.v1 and stm32.i2c.v2)";
+      return false;
+    }
+    const PeripheralClock pclk = peripheralClock(hw, clock.tree, periph->name);
+    if (!pclk.ok) {
+      error = pclk.error;
+      return false;
+    }
+    warnings.insert(warnings.end(), pclk.warnings.begin(), pclk.warnings.end());
+    bus.clock = pclk.node;
+    bus.clockHz = pclk.hz;
+    bus.speedHz = port.speedHz;
+    bus.base = *periph->base;
+    bus.enableRegister = *periph->enableRegister;
+    bus.enableBit = periph->enableBit;
+    bus.timeoutMs = static_cast<uint32_t>(port.timeoutMs);
+    bus.internalPullUp = (port.pullUps == "InternalPullUp");
+    bus.sdaAf = port.sdaSelect.value_or(4);
+    bus.sclAf = port.sclSelect.value_or(4);
+
+    if (bus.ipVersion == 1) {
+      if (!computeStm32I2cV1Timing(bus.clockHz, bus.speedHz, bus, error)) {
+        return false;
+      }
+    } else {
+      if (!computeStm32I2cV2Timing(bus.clockHz, bus.speedHz, bus, error)) {
+        return false;
+      }
+    }
+
+    if (!resolveNamedPin(hw, "i2cPort '" + port.name + "' sda", port.sda,
+                         bus.sda, error) ||
+        !resolveNamedPin(hw, "i2cPort '" + port.name + "' scl", port.scl,
+                         bus.scl, error)) {
+      return false;
+    }
+    buses.push_back(std::move(bus));
+  }
+  return true;
+}
+
 } // namespace
 
 bool resolveStm32Board(const ResolvedHardware &hw, Stm32Board &out,
-                       std::string &error) {
+                       std::string &error,
+                       const std::set<std::string> *activeI2cPorts) {
   out = {};
   out.cpu = hw.stringProperty("cpu");
   out.fpu = hw.stringProperty("fpu");
@@ -167,7 +421,9 @@ bool resolveStm32Board(const ResolvedHardware &hw, Stm32Board &out,
     return false;
   }
   if (!resolveClock(hw, out.clock, error) ||
-      !resolveConsole(hw, out.clock, out.console, out.warnings, error)) {
+      !resolveConsole(hw, out.clock, out.console, out.warnings, error) ||
+      !resolveI2cBuses(hw, out.clock, out.i2cBuses, activeI2cPorts,
+                       out.warnings, error)) {
     return false;
   }
   // One warning per crystal, however many clocks come through it; the core
@@ -246,6 +502,39 @@ std::string stm32BoardHeader(const ResolvedHardware &hw,
         << "\n";
     }
   }
+
+  h << "\n/* I2C buses */\n"
+    << "#define STRIDE_I2C_COUNT " << board.i2cBuses.size() << "\n";
+  if (!board.i2cBuses.empty()) {
+    h << "#define STRIDE_I2C_BUSES_INIT { \\\n";
+    for (size_t i = 0; i < board.i2cBuses.size(); ++i) {
+      const auto &b = board.i2cBuses[i];
+      h << "  /* [" << i << "] " << b.name;
+      if (b.active) {
+        h << ": " << b.peripheral << " (" << hz(b.speedHz) << " from "
+          << b.clock << " " << hz(b.clockHz) << ")";
+      } else {
+        h << " (inactive)";
+      }
+      h << " */ \\\n";
+      h << "  { " << (b.active ? 1 : 0) << ", " << b.ipVersion << ", "
+        << hex(uint64_t(b.base)) << ", " << hex(uint64_t(b.enableRegister))
+        << ", " << b.enableBit << ", " << b.v1FreqMhz << "UL, "
+        << hex(b.v1Ccr) << ", " << b.v1Trise << "UL, " << hex(b.v2Timingr)
+        << ", " << b.timeoutMs << "UL, " << (b.internalPullUp ? 1 : 0) << ", "
+        << hex(uint64_t(b.sda.portBase)) << ", " << b.sda.bit << ", "
+        << hex(uint64_t(b.sda.enableRegister)) << ", " << b.sda.enableBit
+        << ", " << b.sdaAf << ", " << hex(uint64_t(b.scl.portBase)) << ", "
+        << b.scl.bit << ", " << hex(uint64_t(b.scl.enableRegister)) << ", "
+        << b.scl.enableBit << ", " << b.sclAf << " }";
+      if (i + 1 < board.i2cBuses.size()) {
+        h << ",";
+      }
+      h << " \\\n";
+    }
+    h << "}\n";
+  }
+
   h << "\n#endif\n";
   return h.str();
 }

@@ -13,7 +13,9 @@
 #include "stride/stridegen/clocktree.hpp"
 
 #include <cstdint>
+#include <set>
 #include <string>
+#include <vector>
 
 namespace strd {
 
@@ -47,6 +49,28 @@ struct Stm32Console {
   Stm32ConsolePin tx, rx;
 };
 
+struct Stm32I2cBus {
+  std::string name;
+  bool active = true;
+  std::string peripheral;
+  int64_t base = 0;
+  int ipVersion = 0; // 1 = stm32.i2c.v1 (F4), 2 = stm32.i2c.v2 (F7/G0)
+  std::string clock;
+  int64_t clockHz = 0;
+  int64_t speedHz = 100000;
+  int64_t enableRegister = 0;
+  int enableBit = 0;
+  uint32_t v1FreqMhz = 0; // stm32.i2c.v1 CR2.FREQ
+  uint32_t v1Ccr = 0;     // stm32.i2c.v1 CCR (with F/S bit)
+  uint32_t v1Trise = 0;   // stm32.i2c.v1 TRISE
+  uint32_t v2Timingr = 0; // stm32.i2c.v2 TIMINGR
+  uint32_t timeoutMs = 50;
+  bool internalPullUp = false;
+  int64_t sdaAf = 4;
+  int64_t sclAf = 4;
+  Stm32ConsolePin sda, scl;
+};
+
 struct Stm32Board {
   std::string cpu;
   std::string fpu; // empty: no FPU
@@ -54,6 +78,7 @@ struct Stm32Board {
   int64_t ramBytes = 0;
   Stm32Clocks clock;
   Stm32Console console;
+  std::vector<Stm32I2cBus> i2cBuses;
   // Peripheral clocks (console, I2C) that come through a crystal the board
   // fits only on a condition, besides the core clock's own (clock.tree).
   std::vector<std::string> warnings;
@@ -61,8 +86,11 @@ struct Stm32Board {
 
 // False with a message naming the board and property when the data is
 // missing or describes something the hardware can't do.
+// When activeI2cPorts is non-null, only ports in that set are marked active
+// (preserving stable busId indices for unused board ports).
 bool resolveStm32Board(const ResolvedHardware &hw, Stm32Board &out,
-                       std::string &error);
+                       std::string &error,
+                       const std::set<std::string> *activeI2cPorts = nullptr);
 
 // The header the runtime is compiled with (-include stride_board.h).
 std::string stm32BoardHeader(const ResolvedHardware &hw,
