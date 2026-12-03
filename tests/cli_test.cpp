@@ -1521,7 +1521,8 @@ TEST_F(StridecDriverTest, Stm32BoardClocksAndConsoleFromData) {
   ASSERT_TRUE(g0.console.present);
   EXPECT_EQ(g0.console.base, 0x40004400);
   EXPECT_FALSE(g0.console.usartV1);
-  EXPECT_EQ(g0.console.clock, "Pclk");
+  // USART2 counts its RCC_CCIPR kernel mux, which selects PCLK.
+  EXPECT_EQ(g0.console.clock, "Usart2Clock");
   EXPECT_EQ(g0.console.clockHz, 64000000);
   EXPECT_EQ(g0.console.enableRegister, 0x4002103C);
   EXPECT_EQ(g0.console.enableBit, 17);
