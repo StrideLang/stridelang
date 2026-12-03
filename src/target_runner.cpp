@@ -11,7 +11,10 @@
 #include "stride/utils/astquery.h"
 
 #include <algorithm>
+#include "stride/stridejit/strideruntime_string.h"
 #include <atomic>
+#include <chrono>
+#include <thread>
 #include <csignal>
 #include <cctype>
 #include <cstdlib>
@@ -1337,6 +1340,62 @@ int runUnifiedCommand(const std::vector<std::string> &args,
       return 1;
     }
     out << "Running desktop JIT target: " << opts.inputFile << "\n";
+    struct DesktopDomainInstance {
+      std::string name;
+      void *state = nullptr;
+    };
+    std::vector<DesktopDomainInstance> runnable;
+    for (const auto &layout : env.getStateLayouts()) {
+      if (layout.domain == "RootDomain") continue;
+      auto procArgs = env.getFunctionArgs(layout.domain + "_process");
+      bool onlyStateArgs = !procArgs.empty();
+      for (const auto &a : procArgs) {
+        if (a.role != strd::FunctionArgInfo::Role::State) {
+          onlyStateArgs = false;
+          break;
+        }
+      }
+      if (!onlyStateArgs) continue;
+      void *st = env.allocateState(layout.domain);
+      if (!env.getFunctionArgs(layout.domain + "_init").empty()) {
+        env.stepTick(layout.domain + "_init", st);
+      }
+      runnable.push_back({layout.domain, st});
+    }
+    if (!runnable.empty()) {
+      auto writer = [](void *ctx, const char *data, int32_t len, bool eol) {
+        auto *os = static_cast<std::ostream *>(ctx);
+        if (data && len > 0) os->write(data, len);
+        if (eol) os->put('\n');
+        os->flush();
+      };
+      stride_runtime_set_writer(writer, &out);
+      g_stopSerialMonitor.store(false);
+#ifdef _WIN32
+      SetConsoleCtrlHandler(consoleMonitorCtrlHandler, TRUE);
+#else
+      auto prevSig = std::signal(SIGINT, posixMonitorSigIntHandler);
+#endif
+      out << "Press Ctrl+C to stop.\n";
+      out.flush();
+      auto nextTick = std::chrono::steady_clock::now();
+      while (!g_stopSerialMonitor.load()) {
+        for (auto &dom : runnable) {
+          env.stepTick(dom.name, dom.state);
+        }
+        nextTick += std::chrono::milliseconds(1);
+        std::this_thread::sleep_until(nextTick);
+      }
+#ifdef _WIN32
+      SetConsoleCtrlHandler(consoleMonitorCtrlHandler, FALSE);
+#else
+      std::signal(SIGINT, prevSig);
+#endif
+      stride_runtime_set_writer(nullptr, nullptr);
+    }
+    for (auto &dom : runnable) {
+      env.deallocateState(dom.state);
+    }
   }
   return 0;
 }
