@@ -735,6 +735,92 @@ std::string generateBoardHeader(const ResolvedHardware &hw,
     if (!isrInitMacro.empty()) {
       ss << "#define STRIDE_ISR_INIT \\\n" << isrInitMacro << "\n";
     }
+
+    // Active I2C buses (AVR TWI): emit compile-time TWBR/TWSR timing and pin
+    // register table when the program uses at least one I2C bus.
+    std::set<std::string> activeI2cPorts;
+    if (auto prop = resolvedTree->getCompilerProperty("activeI2cPorts");
+        prop && prop->getNodeType() == AST::List) {
+      for (const auto &item : prop->getChildren()) {
+        if (item && item->getNodeType() == AST::String) {
+          activeI2cPorts.insert(
+              std::static_pointer_cast<ValueNode>(item)->getStringValue());
+        }
+      }
+    }
+    const auto i2cPorts = hw.i2cPorts();
+    if (!activeI2cPorts.empty() && !i2cPorts.empty()) {
+      int64_t fCpu = hw.intProperty("clock").value_or(0);
+      if (fCpu <= 0) {
+        if (auto cc = coreClock(hw); cc.hz && *cc.hz > 0) {
+          fCpu = *cc.hz;
+        }
+      }
+      if (fCpu <= 0) {
+        fCpu = 16000000;
+      }
+      ss << "#define STRIDE_I2C_COUNT " << i2cPorts.size() << "\n";
+      ss << "#define STRIDE_I2C_BUSES_INIT \\\n";
+      for (size_t i = 0; i < i2cPorts.size(); ++i) {
+        const auto &p = i2cPorts[i];
+        bool isActive = activeI2cPorts.count(p.name) > 0;
+        if (!isActive) {
+          ss << "  { 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u }";
+        } else {
+          auto periph = hw.peripheral(p.controller);
+          int64_t base = (periph && periph->base) ? *periph->base : 0xB8;
+          int64_t speed = p.speedHz > 0 ? p.speedHz : 100000;
+          // SCL = F_CPU / (16 + 2 * TWBR * prescaler)
+          static const int64_t kPrescalers[4] = {1, 4, 16, 64};
+          uint8_t twsrPresc = 0;
+          uint8_t twbrVal = 72;
+          for (uint8_t ps = 0; ps < 4; ++ps) {
+            int64_t denom = 2 * kPrescalers[ps];
+            int64_t raw = (fCpu / speed - 16 + denom - 1) / denom;
+            if (raw < 0) {
+              raw = 0;
+            }
+            if (raw <= 255) {
+              twsrPresc = ps;
+              twbrVal = static_cast<uint8_t>(raw);
+              break;
+            }
+          }
+          auto resolveAvrPin = [&](const std::string &label, int &outReg,
+                                   int &dirReg, int &inReg, int &mask) {
+            auto bp = hw.boardPin(label);
+            if (!bp) {
+              return;
+            }
+            auto gp = hw.gpioPort(bp->port);
+            if (!gp) {
+              return;
+            }
+            outReg = static_cast<int>(gp->output);
+            dirReg = static_cast<int>(gp->direction.value_or(0));
+            inReg = static_cast<int>(gp->input);
+            mask = 1 << bp->bit;
+          };
+          int sdaOut = 0, sdaDir = 0, sdaIn = 0, sdaMask = 0;
+          int sclOut = 0, sclDir = 0, sclIn = 0, sclMask = 0;
+          resolveAvrPin(p.sda, sdaOut, sdaDir, sdaIn, sdaMask);
+          resolveAvrPin(p.scl, sclOut, sclDir, sclIn, sclMask);
+          int internalPu = (p.pullUps == "InternalPullUp") ? 1 : 0;
+          int64_t timeoutMs = p.timeoutMs > 0 ? p.timeoutMs : 50;
+          ss << "  { 1u, " << base << "u, " << int(twbrVal) << "u, "
+             << int(twsrPresc) << "u, " << timeoutMs << "u, " << internalPu
+             << "u, " << sdaOut << "u, " << sdaDir << "u, " << sdaIn << "u, "
+             << sdaMask << "u, " << sclOut << "u, " << sclDir << "u, " << sclIn
+             << "u, " << sclMask << "u }";
+        }
+        if (i + 1 < i2cPorts.size()) {
+          ss << ", \\";
+        }
+        ss << "\n";
+      }
+    }
+    if (false) {
+    }
   }
 
   return ss.str();
@@ -2434,6 +2520,52 @@ bool buildBoardFirmware(const BoardBuildOptions &opts, std::ostream &out,
   // JIT uses, embedded in stridec so it always matches this compiler. The
   // linker keeps only the functions the program calls.
   std::vector<std::string> linkInputs = {progObj.string(), runtimeObj.string()};
+  // On-demand per-IP AVR I2C drivers: compile strideroot/drivers/i2c/<ip>.c
+  // ONLY for active I2C ports used by the program.
+  if (compiledTree) {
+    std::set<std::string> activeI2cPorts;
+    if (auto prop = compiledTree->getCompilerProperty("activeI2cPorts");
+        prop && prop->getNodeType() == AST::List) {
+      for (const auto &item : prop->getChildren()) {
+        if (item && item->getNodeType() == AST::String) {
+          activeI2cPorts.insert(
+              std::static_pointer_cast<ValueNode>(item)->getStringValue());
+        }
+      }
+    }
+    std::set<std::string> activeIps;
+    for (const auto &port : hw->i2cPorts()) {
+      if (activeI2cPorts.count(port.name) == 0) {
+        continue;
+      }
+      if (auto periph = hw->peripheral(port.controller);
+          periph && !periph->ip.empty()) {
+        activeIps.insert(periph->ip);
+      }
+    }
+    const std::filesystem::path i2cDir =
+        std::filesystem::path(strideRoot) / "drivers" / "i2c";
+    for (const auto &ip : activeIps) {
+      const std::filesystem::path drvSrc = i2cDir / (ip + ".c");
+      if (!std::filesystem::exists(drvSrc)) {
+        err << "stride: error: AVR I2C driver not found for IP '" << ip
+            << "': " << drvSrc.string() << "\n";
+        return false;
+      }
+      const std::filesystem::path drvObj = workDir / (ip + ".o");
+      if (runSubprocess(avrGcc,
+                        {mmcuFlag, fCpuFlag, "-Os", "-std=gnu11",
+                         "-ffunction-sections", "-fdata-sections", "-include",
+                         boardHeaderPath.string(), "-c", drvSrc.string(), "-o",
+                         drvObj.string()},
+                        opts.verbose, out) != 0) {
+        err << "stride: error: avr-gcc failed compiling I2C driver "
+            << drvSrc.string() << "\n";
+        return false;
+      }
+      linkInputs.push_back(drvObj.string());
+    }
+  }
   for (const auto &aotLib : componentAotArchives) {
     linkInputs.push_back(aotLib);
   }
@@ -2546,7 +2678,10 @@ void printBoardBuildHelp(std::ostream &os, bool upload) {
        << "  --upload-method=<name>   Override board upload method (picotool, openocd, swd, probe-rs, auto, ...)\n"
        << "  --probe-interface=<cfg>  Override OpenOCD probe interface config (implies --probe)\n"
        << "  --no-prompt              Do not prompt interactively for BOOTSEL or downloads\n"
-       << "  --no-board-check         Skip checking that the connected board matches the target\n";
+       << "  --no-board-check         Skip checking that the connected board matches the target\n"
+       << "  --monitor                Open the serial COM port after flashing\n"
+       << "  --no-monitor             Do not open the serial COM port after flashing\n"
+       << "  --baud=<rate>            Override serial monitor baud rate (default: board baud)\n";
   }
   os << "  --build-dir=<dir>        Directory for intermediate artifacts\n"
      << "  -O0, -O1, -O2, -O3, -Os, -Oz\n"
@@ -2625,6 +2760,27 @@ int runBoardBuild(const std::vector<std::string> &args,
       }
       opts.probeInterface = probeInterfaceOverride;
       opts.useProbe = true;
+    } else if (arg == "--monitor") {
+      if (!upload) {
+        err << "stride: error: '--monitor' only applies to uploading; use 'stride flash'\n";
+        return 1;
+      }
+      opts.monitor = true;
+      opts.noMonitor = false;
+    } else if (arg == "--no-monitor") {
+      opts.noMonitor = true;
+      opts.monitor = false;
+    } else if (std::string baudStr; nextVal("--baud", baudStr)) {
+      try {
+        opts.monitorBaud = std::stoi(baudStr);
+      } catch (...) {
+        err << "stride: error: invalid --baud value '" << baudStr << "'\n";
+        return 1;
+      }
+      if (opts.monitorBaud <= 0) {
+        err << "stride: error: --baud must be positive\n";
+        return 1;
+      }
     } else if (arg == "--no-prompt") {
       opts.noPrompt = true;
     } else if (arg == "--no-board-check") {
@@ -2694,7 +2850,13 @@ int runBoardBuild(const std::vector<std::string> &args,
     err << "stride: error: no input file specified\n";
     return 1;
   }
-  return buildBoardFirmware(opts, out, err) ? 0 : 1;
+  if (!buildBoardFirmware(opts, out, err)) {
+    return 1;
+  }
+  if (upload && opts.monitor) {
+    return runBoardMonitor(opts, out, err);
+  }
+  return 0;
 }
 
 } // namespace strd

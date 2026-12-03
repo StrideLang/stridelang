@@ -11,6 +11,8 @@
 #include "stride/utils/astquery.h"
 
 #include <algorithm>
+#include <atomic>
+#include <csignal>
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
@@ -30,7 +32,128 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <termios.h>
 #endif
+#endif
+
+namespace {
+
+std::atomic<bool> g_stopSerialMonitor{false};
+
+#ifdef _WIN32
+BOOL WINAPI consoleMonitorCtrlHandler(DWORD ctrlType) {
+  if (ctrlType == CTRL_C_EVENT || ctrlType == CTRL_BREAK_EVENT) {
+    g_stopSerialMonitor.store(true);
+    return TRUE;
+  }
+  return FALSE;
+}
+#else
+void posixMonitorSigIntHandler(int) { g_stopSerialMonitor.store(true); }
+#endif
+
+bool streamSerialMonitor(const std::string &port, int baud, std::ostream &out,
+                         std::ostream &err) {
+  g_stopSerialMonitor.store(false);
+#ifdef _WIN32
+  SetConsoleCtrlHandler(consoleMonitorCtrlHandler, TRUE);
+  std::string devPath = port;
+  if (devPath.rfind("\\\\.\\", 0) != 0) {
+    devPath = "\\\\.\\" + devPath;
+  }
+  HANDLE hSerial = INVALID_HANDLE_VALUE;
+  for (int attempt = 0; attempt < 15 && !g_stopSerialMonitor.load(); ++attempt) {
+    hSerial = CreateFileA(devPath.c_str(), GENERIC_READ, 0, nullptr,
+                          OPEN_EXISTING, 0, nullptr);
+    if (hSerial != INVALID_HANDLE_VALUE) {
+      break;
+    }
+    Sleep(200);
+  }
+  if (hSerial == INVALID_HANDLE_VALUE) {
+    SetConsoleCtrlHandler(consoleMonitorCtrlHandler, FALSE);
+    err << "stride: error: could not open serial port '" << port << "'\n";
+    return false;
+  }
+
+  DCB dcb{};
+  dcb.DCBlength = sizeof(dcb);
+  if (GetCommState(hSerial, &dcb)) {
+    dcb.BaudRate = static_cast<DWORD>(baud);
+    dcb.ByteSize = 8;
+    dcb.Parity = NOPARITY;
+    dcb.StopBits = ONESTOPBIT;
+    dcb.fDtrControl = DTR_CONTROL_ENABLE;
+    SetCommState(hSerial, &dcb);
+  }
+  COMMTIMEOUTS timeouts{};
+  timeouts.ReadIntervalTimeout = 50;
+  timeouts.ReadTotalTimeoutConstant = 100;
+  timeouts.ReadTotalTimeoutMultiplier = 0;
+  SetCommTimeouts(hSerial, &timeouts);
+
+  char buf[512];
+  while (!g_stopSerialMonitor.load()) {
+    DWORD bytesRead = 0;
+    if (!ReadFile(hSerial, buf, sizeof(buf), &bytesRead, nullptr)) {
+      break;
+    }
+    if (bytesRead > 0) {
+      out.write(buf, static_cast<std::streamsize>(bytesRead));
+      out.flush();
+    }
+  }
+  CloseHandle(hSerial);
+  SetConsoleCtrlHandler(consoleMonitorCtrlHandler, FALSE);
+  return true;
+#else
+  auto prevHandler = std::signal(SIGINT, posixMonitorSigIntHandler);
+  int fd = -1;
+  for (int attempt = 0; attempt < 15 && !g_stopSerialMonitor.load(); ++attempt) {
+    fd = ::open(port.c_str(), O_RDONLY | O_NOCTTY);
+    if (fd >= 0) {
+      break;
+    }
+    ::usleep(200000);
+  }
+  if (fd < 0) {
+    std::signal(SIGINT, prevHandler);
+    err << "stride: error: could not open serial port '" << port << "'\n";
+    return false;
+  }
+  struct termios tty{};
+  if (::tcgetattr(fd, &tty) == 0) {
+    ::cfmakeraw(&tty);
+    speed_t spd = B115200;
+    if (baud == 9600) spd = B9600;
+    else if (baud == 19200) spd = B19200;
+    else if (baud == 38400) spd = B38400;
+    else if (baud == 57600) spd = B57600;
+    ::cfsetispeed(&tty, spd);
+    ::cfsetospeed(&tty, spd);
+    tty.c_cc[VMIN] = 0;
+    tty.c_cc[VTIME] = 1;
+    ::tcsetattr(fd, TCSANOW, &tty);
+  }
+  char buf[512];
+  while (!g_stopSerialMonitor.load()) {
+    ssize_t n = ::read(fd, buf, sizeof(buf));
+    if (n > 0) {
+      out.write(buf, static_cast<std::streamsize>(n));
+      out.flush();
+    } else if (n < 0) {
+      break;
+    }
+  }
+  ::close(fd);
+  std::signal(SIGINT, prevHandler);
+  return true;
+#endif
+}
+
+} // namespace
 
 namespace strd {
 
@@ -301,7 +424,10 @@ void printUnifiedHelp(std::ostream &os, const std::string &mode) {
        << "  --no-prompt              Do not prompt interactively for BOOTSEL "
           "or downloads\n"
        << "  --no-board-check         Skip checking that the connected board "
-          "matches the target\n";
+          "matches the target\n"
+       << "  --no-monitor             Do not open the serial COM port after flashing ('stride run')\n"
+       << "  --monitor                Open the serial COM port after flashing ('stride flash')\n"
+       << "  --baud=<rate>            Override serial monitor baud rate (default: board baud)\n";
   }
   os << "  --build-dir=<dir>        Directory for intermediate artifacts\n"
      << "  -O0, -O1, -O2, -O3, -Os, -Oz\n"
@@ -396,6 +522,21 @@ bool parseUnifiedOptions(const std::vector<std::string> &args,
         return false;
       }
       opts.noBoardCheck = true;
+    } else if (arg == "--no-monitor") {
+      opts.noMonitor = true;
+    } else if (arg == "--monitor") {
+      opts.monitor = true;
+    } else if (std::string baudStr; nextVal("--baud", baudStr)) {
+      try {
+        opts.monitorBaud = std::stoi(baudStr);
+      } catch (...) {
+        err << "stride: error: invalid baud rate '" << baudStr << "'\n";
+        return false;
+      }
+      if (opts.monitorBaud <= 0) {
+        err << "stride: error: baud rate must be positive\n";
+        return false;
+      }
     } else if (nextVal("--build-dir", opts.buildDir)) {
     } else if (nextVal("--strideroot", opts.strideRoot)) {
     } else if (arg == "--upload" || arg == "--flash") {
@@ -1097,6 +1238,26 @@ bool buildDesktopTarget(const BoardBuildOptions &opts, std::ostream &out,
   return true;
 }
 
+int runBoardMonitor(const BoardBuildOptions &opts, std::ostream &out,
+                    std::ostream &err) {
+  TargetDescriptor desc;
+  std::string descErr;
+  if (inspectTargetDescriptor(opts, desc, descErr) && !desc.port.empty()) {
+    const int baud =
+        (opts.monitorBaud > 0) ? opts.monitorBaud
+                               : (desc.baud > 0 ? desc.baud : 115200);
+    if (desc.monitorType == "serial") {
+      return streamSerialMonitor(desc.port, baud, out, err);
+    }
+    out << "Monitor ready (" << desc.monitorType << "): " << desc.port
+        << " @ " << baud << " baud\n";
+    return 0;
+  }
+  err << "stride: warning: no monitor port available"
+      << (descErr.empty() ? "" : (": " + descErr)) << "\n";
+  return 0;
+}
+
 int runUnifiedCommand(const std::vector<std::string> &args,
                       const std::string &strideRoot, const std::string &mode,
                       std::ostream &out, std::ostream &err) {
@@ -1126,13 +1287,10 @@ int runUnifiedCommand(const std::vector<std::string> &args,
     if (!buildBoardFirmware(opts, out, err)) {
       return 1;
     }
-    if (mode == "run") {
-      TargetDescriptor desc;
-      std::string descErr;
-      if (inspectTargetDescriptor(opts, desc, descErr) && !desc.port.empty()) {
-        out << "Monitor ready (" << desc.monitorType << "): " << desc.port
-            << " @ " << desc.baud << " baud\n";
-      }
+    const bool shouldMonitor =
+        (mode == "run" && !opts.noMonitor) || (mode == "flash" && opts.monitor);
+    if (shouldMonitor) {
+      return runBoardMonitor(opts, out, err);
     }
     return 0;
   }

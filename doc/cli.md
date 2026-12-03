@@ -2,10 +2,10 @@
 
 Stride provides two CLI executables:
 
-* **`stride`** — Unified toolchain manager and driver (`compile`, `build`, `flash`, `system`, `tool`, `doctor`, `setup`).
+* **`stride`** — Unified toolchain manager and driver (`compile`, `build`, `flash`, `run`, `devices`, `debug-config`, `system`, `component`, `tool`, `python`, `env`, `doctor`, `setup`).
 * **`stridec`** — Clang-style Ahead-Of-Time (AOT) compiler driver for object files, static archives, C headers, and pre-built Arduino libraries.
 
-Board firmware has one path: `stride build` builds it and `stride flash` builds and uploads it. `stridec` does not link or upload firmware.
+Board firmware has one path: `stride build` builds it, `stride flash` builds and uploads it, and `stride run` builds, uploads, and monitors it. `stride build` and `stride run` also support desktop/JIT targets. `stridec` does not link or upload firmware.
 
 ---
 
@@ -28,18 +28,23 @@ stride <file.stride> [compiler options...]   # Shorthand for `stride compile`
 | Command | Description |
 | :--- | :--- |
 | `stride compile [options] <files...>` | Run the AOT compiler driver (`stridec`) on `.stride` inputs. |
-| `stride build [options] <file.stride>` | Compile `.stride`, generate `stride_board.h`, compile/link the target runtime, and produce `.elf` and `.hex` firmware images. |
-| `stride flash [options] <file.stride>` | Same as `stride build`, then uploads the `.hex` to a connected board. |
+| `stride build [options] <file.stride>` | Compile `.stride` and package board firmware (`.elf`/`.hex`/`.uf2`) or a desktop/JIT target. |
+| `stride flash [options] <file.stride>` | Build board firmware and upload it to a connected board (pass `--monitor` to stream serial output afterwards). |
+| `stride run [options] <file.stride>` | Build and execute a desktop/JIT target, or flash a board and stream its serial COM port (use `--no-monitor` to skip monitoring). |
+| `stride devices [--json]` | List connected serial devices and the host desktop target. |
+| `stride debug-config [--json] <file>` | Print deployment and debug configuration for a `.stride` program. |
 | `stride system list` | List available systems and versions in `STRIDEROOT/systems`. |
 | `stride system upgrade [dir] [ver]` | Update `use <System> version X.Y` declarations in `.stride` files under `dir` (default: current directory, version `1.0`). |
-| `stride tool list` | List discovered tool templates from `STRIDEROOT/tools`. |
-| `stride tool generate` | Scan the system and generate local hardware/tool configurations. |
-| `stride doctor` | Verify `STRIDEROOT`, `PATH`, host C++ compiler (`clang`/`cl`/`gcc`), and VS Code CLI. |
+| `stride component <subcommand>` | Manage external Stride components (`list`, `search`, `install`, `add`, `uninstall`, `outdated`, `pin`, `prune`, `update`, `check`, `init`, `pack`, `verify`). |
+| `stride tool <subcommand>` | Manage toolchains & SDK paths (`list`, `set`, `use`, `unset`, `verify`, `install`, `import`, `path`, `generate`). |
+| `stride python <subcommand>` | Manage Python environments (`list`, `init`, `set`, `verify`). |
+| `stride env <subcommand>` | Manage virtual Stride environments (`create`, `activate`, `deactivate`, `status`, `run`). |
+| `stride doctor [SystemName]` | Verify `STRIDEROOT`, `PATH`, host C++ compiler (`clang`/`cl`/`gcc`), VS Code CLI, and optional system dependencies. |
 | `stride setup vscode` | Install or update the bundled Stride VS Code extension (or install from marketplace). |
 
-### `stride build` / `stride flash` Options
+### `stride build` / `stride flash` / `stride run` Options
 
-These commands inspect the `.stride` file's `use <System> version <ver> on <Board>` declaration (or `--boardOverride`), resolve the hardware chain (`HardwareResolver`: board → device → core), generate `stride_board.h`, compile the target C runtime (e.g. `stride_avr_runtime.c`), link with `avr-gcc`, emit `.elf` + `.hex` via `avr-objcopy`, and print `avr-size`. `stride flash` then uploads the `.hex` via `avrdude`.
+For board targets, these commands inspect the `.stride` file's `use <System> version <ver> on <Board>` declaration (or `--boardOverride`), resolve the hardware chain (`HardwareResolver`: board → device → core), generate `stride_board.h`, compile the target C runtime, and link the firmware image (`.elf`, `.hex`, or `.uf2`). `stride flash` uploads the firmware; `stride run` uploads it and opens the serial COM port monitor by default. For desktop/JIT targets, `stride build` emits the desktop object/manifest and `stride run` executes it.
 
 Each takes exactly one `.stride` file. Any option not listed below is an error.
 
@@ -47,16 +52,20 @@ The board is looked up next to the program first, so a project can keep its wiri
 
 | Option | Description |
 | :--- | :--- |
-| `-o <file.hex\|file.elf\|file.uf2>` | Output firmware path (default: `<input>.hex` for AVR, `<input>.uf2` for Pico). |
+| `-o <file.hex\|file.elf\|file.uf2>` | Output artifact path (default: `<input>.hex` for AVR, `<input>.uf2` for Pico). |
 | `--system=<name>`, `--platformOverride=<name>` | Override the target platform/system declared in `use <System> on <Board>` (e.g. `AVR` → `Pico`). |
 | `--boardOverride=<name>`, `--boardOverride <name>` | Override the board declared in `use <System> on <Board>` (or supply a board when none is specified in the file). |
-| `--port=<port>`, `--port <port>`, `-P <port>` | `stride flash` only. Serial port for upload (e.g. `COM3`, `/dev/ttyACM0`). Auto-detected from the board's `usb` VID:PID list if omitted. |
-| `--probe` | `stride flash` only. Flash via SWD debug probe using OpenOCD (auto-downloads OpenOCD into `~/.stride/tools/openocd` if missing). |
-| `--upload-method=<picotool\|swd\|auto>` | `stride flash` only. Select upload method (`picotool` USB, `swd` OpenOCD, or `auto`). |
-| `--no-prompt` | Disable interactive prompts (e.g. BOOTSEL preparation or OpenOCD download confirmation). |
-| `--no-board-check` | `stride flash` only. Skip verifying that the connected board matches the target before flashing. |
+| `--port=<port>`, `--port <port>`, `-P <port>` | `stride flash` / `stride run`. Serial port for board upload and/or monitoring (e.g. `COM3`, `/dev/ttyACM0`). Auto-detected from the board's `usb` VID:PID list if omitted. |
+| `--probe` | `stride flash` / `stride run`. Flash via debug probe using OpenOCD/SWD (auto-downloads OpenOCD into `~/.stride/tools/openocd` if missing). |
+| `--upload-method=<name>` | `stride flash` / `stride run`. Override board upload method (`picotool`, `openocd`, `swd`, `probe-rs`, `auto`, or a `commandFlasher` name). |
+| `--probe-interface=<cfg>` | `stride flash` / `stride run`. Override OpenOCD probe interface config (implies `--probe`). |
+| `--no-prompt` | `stride flash` / `stride run`. Do not prompt interactively for BOOTSEL or downloads. |
+| `--no-board-check` | `stride flash` / `stride run`. Skip verifying that the connected board matches the target before flashing. |
+| `--monitor` | `stride flash` / `stride run`. Open the serial COM port after flashing (default for `stride run`; opt-in for `stride flash`). |
+| `--no-monitor` | `stride run` / `stride flash`. Do not open the serial COM port after flashing; exit after upload. |
+| `--baud=<rate>` | `stride run` / `stride flash`. Override the serial monitor baud rate (defaults to the board's configured baud rate, or `115200`). |
 | `--strict` | Make a String write that can be cut off an error. |
-| `--no-validate` | Skip the program checks run after resolving (see [Program checks](#program-checks)). |
+| `--no-validate` | `stride flash`. Skip the program checks run after resolving (see [Program checks](#program-checks)). |
 | `--build-dir=<dir>`, `--build-dir <dir>` | Directory for intermediate artifacts (`<stem>.o`, `stride_board.h`, runtime `.o`). Defaults to `<outDir>/<stem>_build`. |
 | `-O0`, `-O1`, `-O2`, `-O3`, `-Os`, `-Oz` | Optimization level passed to LLVM (`-Os` / `-Oz` map to level `2`; default: `2`). |
 | `-I <dir>`, `-I<dir>` | Add directory to `.stride` include search path. |
@@ -157,7 +166,7 @@ The code generator compiles past some of these, for example by dropping a reset 
 ## Caching & Environment Notes
 
 * **Cache isolation for overrides & cross-targets**: AST and object cache tags incorporate `--system`, `--boardOverride`, `--target`, and `-mcpu`, so overriding a platform or board on the command line never reads or overwrites cached artifacts for the target named inside the `.stride` file.
-* **Porting across platforms**: `stride build` and `stride flash` evaluate `@with(...)` conditions on `use` and `import` before selecting the target platform/board (via `-D`), and also support `--system` + `--boardOverride` to retarget a portable program without modifying source files.
+* **Porting across platforms**: `stride build`, `stride flash`, and `stride run` evaluate `@with(...)` conditions on `use` and `import` before selecting the target platform/board (via `-D`), and also support `--system` + `--boardOverride` to retarget a portable program without modifying source files.
 * **`STRIDEROOT` & `STRIDE_DEV`**: Set `STRIDEROOT` to point to a custom standard library / platform root, or `STRIDE_DEV=1` when running from a source build to prefer the adjacent development `strideroot` checkout (see [Developer Workflow Guide](developer_workflow.md)).
 
 ---
@@ -176,4 +185,13 @@ stride build blinky.stride -o blinky.hex -v
 
 # Override the board declared in the file and flash to a connected Arduino Uno
 stride flash blinky.stride --boardOverride=ArduinoUno --port=COM3 -v
+
+# Flash and immediately stream serial COM port output (Ctrl+C to exit)
+stride run blinky.stride
+
+# Flash and run without opening the COM port monitor
+stride run --no-monitor blinky.stride
+
+# Flash and open the COM port monitor at a custom baud rate
+stride flash --monitor --baud=115200 blinky.stride
 ```

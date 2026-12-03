@@ -35,6 +35,9 @@ struct BoardBuildOptions {
   std::string probeInterface; // optional OpenOCD interface override (e.g. "interface/cmsis-dap.cfg")
   bool useProbe = false;      // true when --probe or --probe-interface is passed
   bool upload = false;
+  bool noMonitor = false;
+  bool monitor = false;
+  int monitorBaud = 0;
   bool noPrompt = false;
   bool noBoardCheck = false;  // skip pre-flash connected board verification
   bool verbose = false;
@@ -156,6 +159,10 @@ int runBoardBuild(const std::vector<std::string> &args,
                   const std::string &strideRoot, bool upload,
                   std::ostream &out = std::cout,
                   std::ostream &err = std::cerr);
+
+int runBoardMonitor(const BoardBuildOptions &opts,
+                    std::ostream &out = std::cout,
+                    std::ostream &err = std::cerr);
 
 // Unified 'stride build', 'stride flash', and 'stride run' dispatcher that
 // supports both embedded board targets and desktop/JIT targets.
