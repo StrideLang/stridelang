@@ -38,8 +38,10 @@ What already supports the goal:
 - **Tests in the language.** `functionTest` and `stridetest`
   (`compiler/unit_testing.md`), and in boardgame the scenarios and the MCP
   tools `check_game`, `why_not`, `run_scenarios` and `analyse_balance`.
-- **Two back ends.** stridejit (LLVM) and stridegen (C++) compile the same
-  programs, which is the basis for differential testing.
+- **One code generator, several ways to run it.** The JIT, `stride build`
+  and `stridec` share stridejit's LLVM generator; stridegen's C++
+  generator is down to helpers (`StrideCppGen`). Differential testing has
+  to compare runs of that one generator (see step 1).
 - **A program layout.** `env.getProgramLayout().toJson()` already writes
   `<board>.layout.json` for `stride build`.
 
@@ -98,9 +100,12 @@ second way of writing the same thing.
   - For AOT, generate the C prototype from the declaration into the
     runtime header, so the C compiler checks the implementation.
   - boardgame's `__game_*` functions get the same check.
-- **Differential testing.** Run every `functionTest` under stridejit and
-  under stridegen and compare outputs tick by tick. Any difference is a bug
-  in one back end.
+- **Differential testing.** There is no second generator to compare
+  with, so compare what can differ: every `functionTest` at `-O0` and
+  `-O2` (optimizer-dependent bugs, such as the Release-only stack
+  corruption seen in the JIT), and on the host against a target simulator
+  (simavr for AVR) for the target lowering. A reference interpreter of the
+  core form would be the independent second implementation, later.
 
 Done when: the JIT and AOT paths reject the same programs, the library
 validates clean, and a deliberately wrong `platformModule` signature fails
@@ -336,7 +341,9 @@ Still to do:
   `registerHostFunction` (after the submodule bump).
 - Prototypes for String, status and list functions (the lowered pointer
   types need the runtimes' C names).
-- Differential testing of stridejit against stridegen.
+- Differential testing: `-O0` against `-O2` first, then a target
+  simulator. (There is no second code generator: stridegen's C++ one is
+  gone.)
 - stridelang's `ExamplesBuild` test fails on this branch's base:
   SequencerDemo's default rig is `Desktop`, which has no board (the main
   checkout has uncommitted changes to that example).
