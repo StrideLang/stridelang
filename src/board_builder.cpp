@@ -463,6 +463,17 @@ bool inspectProgramBoard(const std::string &inputFile,
   return inspectProgramBoard(opts, outSpec, errorMsg);
 }
 
+// The platform prototypes stride build stored on the compiled tree
+static std::string platformPrototypesOf(const ASTNode &compiledTree) {
+  auto prop = compiledTree
+                  ? compiledTree->getCompilerProperty("platformPrototypes")
+                  : nullptr;
+  if (prop && prop->getNodeType() == AST::String) {
+    return std::static_pointer_cast<ValueNode>(prop)->getStringValue();
+  }
+  return {};
+}
+
 std::string generateBoardHeader(const ResolvedHardware &hw,
                                 std::string &errorMsg,
                                 const ASTNode &resolvedTree) {
@@ -1885,7 +1896,7 @@ bool buildAndUploadStm32Firmware(const BoardBuildOptions &opts,
           << "\n";
       return false;
     }
-    header << stm32BoardHeader(hw, board);
+    header << stm32BoardHeader(hw, board) << platformPrototypesOf(compiledTree);
   }
   if (opts.verbose) {
     out << "Clocks: " << board.clock.tree.coreClock << " "
@@ -2426,6 +2437,15 @@ bool buildBoardFirmware(const BoardBuildOptions &opts, std::ostream &out,
       return false;
     }
     compiledTree = env.mStrideEnv.m_tree;
+    // The C prototypes of the platform functions the program calls go into
+    // stride_board.h, which every runtime and driver file is compiled with:
+    // a C function that differs from its platformModule doesn't compile
+    if (compiledTree) {
+      compiledTree->setCompilerProperty(
+          "platformPrototypes",
+          std::make_shared<ValueNode>(env.platformPrototypes(), __FILE__,
+                                      __LINE__));
+    }
     env.emitDomainStateBuffers();
     // Where each variable lives in the firmware's memory: domain state
     // blocks (__stride_<Domain>_state) and globals, by ELF symbol. A host
@@ -2491,7 +2511,7 @@ bool buildBoardFirmware(const BoardBuildOptions &opts, std::ostream &out,
       err << "stride: error: failed to write " << boardHeaderPath.string() << "\n";
       return false;
     }
-    bh << boardHeader;
+    bh << boardHeader << platformPrototypesOf(compiledTree);
   }
 
   std::filesystem::path runtimeSrc =

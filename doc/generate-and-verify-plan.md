@@ -316,11 +316,27 @@ side by side), strideparser 68/68, library tests under `stridetest`
 Tests after these changes: stridejit 351/352, stridegen 148/148, library
 tests 136/136. No example changed result.
 
+- **The boundary is checked on targets too.** The JIT records each plain
+  platform function's C prototype from its platformModule's declared types
+  (`StrideEnvironment::platformPrototypes`); `stride build` appends the
+  ones the program calls to `stride_board.h`, which every runtime and
+  driver file is compiled with (`-include`). A C definition that differs,
+  or two platformModules that disagree, is a "conflicting types" error. The
+  types are the compiler's own names (`__UINT32_TYPE__`, `_Bool`): a system
+  header included first would set the C library's feature macros before
+  the runtime's own (it broke `strtod_l` on STM32). Functions with a
+  String, status or list argument are left out. It found a second real
+  bug: the AVR runtime's `__stride_avr_pin_write` took `uint8_t` for a
+  `Switch` and masked the bit; it takes `bool`. PortableBlink (8 boards),
+  SequencerDemo (7) and PortableI2c (2) build.
+
 Still to do:
 
 - boardgame: register the `__game_*` functions with
   `registerHostFunction` (after the submodule bump).
-- AOT: generate C prototypes from the platformModule declarations, with
-  exact C types (`UInt32` as `uint32_t`), for the C runtimes to include,
-  so the C compiler checks the boundary on targets too.
+- Prototypes for String, status and list functions (the lowered pointer
+  types need the runtimes' C names).
 - Differential testing of stridejit against stridegen.
+- stridelang's `ExamplesBuild` test fails on this branch's base:
+  SequencerDemo's default rig is `Desktop`, which has no board (the main
+  checkout has uncommitted changes to that example).
