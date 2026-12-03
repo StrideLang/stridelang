@@ -118,7 +118,7 @@ module Amplifier {
     blocks: [
         signal Input { default: 0.0 }
         signal Output { default: 0.0 }
-        propertyBlock Gain { default: 1.0 }
+        signal Gain { default: 1.0 }
     ]
     streams: [
         Input * Gain >> Output;

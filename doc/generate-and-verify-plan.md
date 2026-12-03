@@ -1,0 +1,326 @@
+# Stride for generated, verifiable programs: plan
+
+Status: step 1 in progress, 2026-12-03, on `validate-everywhere`
+branches (see "Progress" at the end). The syntax v2 work is dropped and
+reverted, so this plan is about the current syntax.
+
+## The goal
+
+Stride's pitch becomes:
+
+> A program that compiles has static timing, bounded memory and typed
+> connections everywhere. Its behaviour can be stated in the language and
+> checked by tests, monitors and a model checker. It is small and regular
+> enough for a model to write, and the compiler tells the model exactly
+> what to fix.
+
+Two claims, kept apart:
+
+1. **Well-formed and safe.** The compiler proves it, with no tests: types,
+   rates, domains, bounded memory, bounded time per tick, and the boundary
+   to C.
+2. **Does what was intended.** The language can state the intent
+   (invariants, scenarios, properties), and tools check it. People review a
+   graph and a list of properties, not generated code.
+
+Stride should not claim formal verification until step 6 exists.
+
+## Where Stride stands
+
+What already supports the goal:
+
+- **Static by design.** No heap, every entity's size known at compile
+  time (`language/memory_management.md`), rates and domains resolved
+  statically, state machines declared rather than encoded.
+- **A self-describing schema.** `Schema.stride` and `CoreTypes.stride`
+  describe every kind and property in Stride itself.
+- **Typed errors.** `LangError` has a type, the tokens and the location.
+- **Tests in the language.** `functionTest` and `stridetest`
+  (`compiler/unit_testing.md`), and in boardgame the scenarios and the MCP
+  tools `check_game`, `why_not`, `run_scenarios` and `analyse_balance`.
+- **Two back ends.** stridejit (LLVM) and stridegen (C++) compile the same
+  programs, which is the basis for differential testing.
+- **A program layout.** `env.getProgramLayout().toJson()` already writes
+  `<board>.layout.json` for `stride build`.
+
+What undercuts it today:
+
+- **The JIT doesn't validate.** `stride compile`, `build` and `flash` run
+  the `CodeValidator`; libgame, Whitebox and the stridejit tests don't. The
+  JIT compiles past real mistakes, for example by silently dropping a
+  `reset:` whose trigger doesn't exist.
+- **The validator checks only the main file**, not imported files.
+- **The C boundary is unchecked.** A `platformModule` whose declared output
+  type doesn't match the LLVM type it returns corrupts memory silently
+  (the `i32`/`i1` case in boardgame's `CLAUDE.md`).
+- **Loops are unbounded.** A `loop` repeats until `terminateWhen`
+  (`language/callables.md` 6.1) with no iteration limit, so the time per
+  tick isn't bounded.
+- **Rate sentinels overlap.** `-1`, `0` and `none` mean different things
+  that the compiler doesn't tell apart. Domain checks only ask whether
+  the rate is above zero; what makes a domain one-shot is being
+  `RootDomain`; `IgnoredRateInOneShotDomain` also fires for `rate: 0`
+  loop domains; and inside stridegen `-1` also means "unknown".
+- **Errors are text only.** There is no machine-readable diagnostics
+  output, no stable error codes, and no suggested fixes.
+- **No language server** in these repos. The VS Code extension ships as a
+  bundled `.vsix`, and its source isn't here.
+
+## What to remove
+
+Each item makes Stride harder to generate, harder to check, or adds a
+second way of writing the same thing.
+
+| Remove | Why | Instead |
+|---|---|---|
+| **Silent fallbacks in the JIT and code generators** (dropping an unknown `reset:`, ignoring `default:` on a trigger, unknown properties) | A program builds and doesn't do what it says. | Errors, once the JIT validates (step 1). |
+| **The numeric rate sentinels `-1` and `0`** | Three spellings of "no periodic rate"; `-1` also means "unknown" inside stridegen. | `rate: none` plus an explicit `execution:` kind (`once`, `loop`, `event`), and a warning that names the right kind of domain. |
+| **Unbounded `loop`** | The time per tick can't be bounded. | Every loop states `maxIterations:` (or iterates a sized array); reaching the bound is a defined outcome, not a hang. |
+| **`@` with three meanings** | Variant tag, peripheral address and stream domain prefix share one symbol. | Keep `@` for variant tags and the stream domain prefix. A peripheral's base address becomes an `address:` property, written once in the hardware files. |
+| **The fast data parsers** (`StrideDocument`, `StrideReader`) | A second parser that can disagree with the compiler's. | Either retire them, or test them against the compiler's parser on the corpus. |
+| **IR types written in external call templates** (`call i32 @f(i32 %%intokens:0%%)`, 30 of 199 templates) | They decide nothing: the call's type comes from the platformModule's `inputs:`/`outputs:`. They can only drift. | Step 1 makes a disagreement an error; then `stride fmt` rewrites them to the short form (`@f %%intokens:0%%`), and the typed form is retired. |
+| **Hard-coded names in the compiler**: member names in `codeanalysis.cpp` (`size`, `rate`, `frame`, `status`) | Behaviour that isn't in the schema, so neither a model nor the validator can see it. | Read from the schema, as `resolveMemberAccess` already does for member types. |
+
+## What is missing
+
+### 1. Validate everywhere (first)
+
+- **The JIT validates.** `StrideEnvironment::setValidate(true)` becomes the
+  default for every caller, libgame and Whitebox included. Before turning
+  it on, rerun the corpus (stridejit fixtures, examples, boardgame games)
+  and fix the fixtures with real mistakes.
+- **The validator walks imported files**, not only the main file. Errors
+  in the library are bugs in the library and fail its tests.
+- **The C boundary is checked.**
+  - At JIT link time, compare each `platformModule`'s declared signature
+    with the LLVM function type of the symbol it binds; a mismatch is an
+    error.
+  - For AOT, generate the C prototype from the declaration into the
+    runtime header, so the C compiler checks the implementation.
+  - boardgame's `__game_*` functions get the same check.
+- **Differential testing.** Run every `functionTest` under stridejit and
+  under stridegen and compare outputs tick by tick. Any difference is a bug
+  in one back end.
+
+Done when: the JIT and AOT paths reject the same programs, the library
+validates clean, and a deliberately wrong `platformModule` signature fails
+to compile.
+
+### 2. One written form
+
+- **`stride fmt`.** Token-based, with an AST comparison of input and
+  output as its safety net. It settles layout (indentation, spacing, one
+  statement per line) and rewrites the forms listed in "What to remove"
+  that have a replacement.
+- **Run it** over the library, examples, boardgame games and tutorials.
+- **CI runs `stride fmt --check`** on every repo, so examples found anywhere
+  look the same.
+
+### 3. Built for a model to write
+
+- **Structured diagnostics.** `--diagnostics=json` on `stride`, `stridec`,
+  `stridetest` and the JIT's error list. Each error has a stable code
+  (`E0123`, derived from the `LangError` type), the written range, the
+  expected and found values, and a suggested fix when there is one
+  ("did you mean `Gain`?", "add `maxIterations:`"). Each code has a page in
+  the docs.
+- **Grammar and schema export.**
+  - `stride grammar --gbnf` writes a grammar for constrained decoding
+    (llama.cpp, Outlines), generated from the parser's grammar, not
+    maintained by hand.
+  - `stride schema --json` writes every kind, its properties, their types,
+    allowed values and slots, from `Schema.stride`.
+- **A one-file reference for model context.** A short document of the
+  written form, every kind, and one example each, generated from the schema
+  and the docs and kept under a size budget.
+- **A Stride MCP server**, like boardgame's: check a file, explain an error
+  code, list a kind's properties, run tests, show a domain's graph, show
+  the guarantees report (step 4).
+- **An evaluation set.** Tasks written in plain language, each with
+  `functionTest`s that decide success: "a debounced button that toggles an
+  LED", "a one-pole low-pass at 1 kHz". Run models against it before and
+  after each syntax or diagnostics change. Syntax decisions are measured,
+  not argued.
+
+### 4. State the guarantees
+
+- **A guarantees report.** `stride check --report` (and the MCP tool)
+  lists, per domain:
+  - memory: state size, stack bound, buffers (from the program layout);
+  - time: the worst-case operation count per tick, from bounded loops and
+    the call graph; cycle estimates per target later;
+  - every C boundary crossed, by `platformModule`;
+  - every domain crossing and how it is buffered.
+- **Ranged types.** `signal Duty: Real in 0.0..1.0`, `Int in 0..255`. The
+  validator checks literals and connections; interval analysis (step 5)
+  checks computed values.
+- **Units.** The open "unit literals" question becomes units of measure:
+  `1 kHz` has a dimension, and connecting a frequency to a time is an
+  error. Rates already have units implicitly.
+- **Numeric hazards.** Integer overflow on small targets (AVR's 16-bit
+  `Int`), division by zero, NaN from `Real` operations, reported where
+  interval analysis can't rule them out.
+
+### 5. Specifications in the language
+
+- **Invariants.** `invariant NeverBothOn { holds: not (A and B) }` on a
+  domain: a property that must hold at every tick.
+- **Temporal properties** for state machines: every state is reachable, no
+  state traps the machine unintentionally, a request is answered within N
+  ticks.
+- **Three ways to check them**, from cheapest:
+  1. **In tests.** `functionTest` checks every invariant at every tick it
+     runs.
+  2. **On the target.** Invariants compile to runtime monitors in a
+     monitor domain that reports violations over the serial port, with a
+     build option to strip them.
+  3. **Exhaustively.** Step 6.
+- **Scenarios for games.** boardgame's `.scenarios.json` move toward
+  Stride declarations (`scenario` next to `functionTest`), so a game and
+  its checks are one language. Decide after step 5.1 exists.
+
+### 6. Model checking
+
+- **Start with the finite part.** State machines, switches, triggers and
+  bounded integers are finite. libgamedoc's state graph already explores a
+  game's states; generalize that exploration into a library-level checker
+  for small programs.
+- **Then export.** Translate Stride's core form to Lustre and check with
+  Kind 2 (k-induction), or encode a domain's tick as an SMT transition
+  relation and run bounded model checking with Z3. Domains are clocks, and
+  signals are streams, so the mapping to Lustre is close.
+- **Report in Stride's terms.** A counterexample becomes a `functionTest`
+  that reproduces it, written in Stride.
+
+Done when: an invariant on a state machine in an example program is proved
+or refuted, and a refutation is a test that fails.
+
+### 7. Review without reading code
+
+- **Graph output.** `stride graph` writes a domain's dataflow graph (DOT or
+  JSON), with state machines as diagrams. Whitebox already does this for
+  games; this is the general version.
+- **Explanations.** `stride explain <entity>`: what writes it, at what
+  rate, from which domain, with which guarantees. libgamedoc's "why not"
+  and turn story are the model.
+
+## Gaps other languages cover today, and how Stride moves in
+
+A Stride project today needs another language for these. For each, Stride
+either moves in or keeps out and checks the boundary.
+
+| Area | Today | Plan |
+|---|---|---|
+| **Device drivers and register access** | C in the platform runtimes, reached through `platformModule`. | **Keep the logic out, move the description in.** Stride has no procedural code, so sequential driver logic stays in C behind the checked boundary (step 1). Register layouts are already Stride data (`peripheralIp`); generate the C register accessors and the platformModule declarations from them, so both sides of the boundary come from one description. Setup sequences that are only register writes run as streams in the one-shot init domain once the stream-order plan keeps them in text order. What stays in C is listed by the guarantees report. |
+| **Hardware descriptions** | Already Stride (`hardwareBoard`, `device`, `core`), checked by `checkHardware`. | **Stay in.** Add ranged and enumerated properties (pin capabilities, address ranges) so a board file is checked as tightly as CUE or Pkl would check a config. |
+| **Model checking and proofs** | Lustre/SCADE with Kind 2, or Dafny and Lean, none of which read Stride. | **Move in by export** (step 6). Stride states properties; external checkers prove them. Stride doesn't add proof syntax (`requires`/`ensures`, loop invariants). |
+| **Runtime monitoring** | Hand-written checks in C, or NASA's Copilot for stream monitors. | **Move in** (step 5): invariants compile to monitors, Copilot-style, with constant memory. |
+| **Numeric analysis** | Faust does interval analysis on signals; C relies on sanitizers at runtime. | **Move in** (step 4): ranged types, units and interval analysis. |
+| **Test specifications for games** | JSON scenarios in boardgame. | **Move in** after invariants (step 5). |
+| **Game descriptions** | Ludii (ludemes), GDL, RBG. Ludii's corpus has over 1000 games, and LLM-generated Ludii games have been checked by self-play. | **Compete.** boardgame's analysis and MCP tools already give the generate-and-check loop. Port a handful of Ludii's simpler games as an evaluation set to compare rule length and generation success. |
+| **Host applications, UI, ML** | C, C++ or Python through the generated header (`--emit-header`). | **Keep out, check the boundary.** The generated header is the contract. Add a header-vs-object check to `stridec` and bindings generated from the same declarations (Python first). |
+| **Build and packaging** | CMake and Bazel integrations; `use System on Board` in Stride. | **Stay as is.** |
+
+## Order
+
+1. **Validate everywhere** (step 1). Without it no other claim holds.
+2. **Remove** the items in "What to remove", alongside **`stride fmt`**
+   (step 2), since the formatter performs most of the removals.
+3. **Diagnostics, exports and the evaluation set** (step 3). The
+   evaluation set comes early so later syntax changes can be measured.
+4. **The guarantees report, bounded loops, ranged types and units**
+   (step 4).
+5. **Invariants, monitors and game scenarios** (step 5).
+6. **Model checking** (step 6) and **review tools** (step 7).
+
+## Open questions
+
+- Should units be part of `Real`'s type (`Real<Hz>`) or a separate
+  property (`unit: Hz`)?
+- Do invariants belong to domains, to modules, or both?
+- Kind 2 through Lustre, or a direct SMT encoding? Lustre gets a mature
+  checker; SMT avoids a second language in the toolchain.
+
+## Progress
+
+### Step 1, on `validate-everywhere` branches (not merged)
+
+Worktrees `<repo>.worktrees/validate-everywhere` of strideparser,
+strideutils, stridegen, stridejit, strideroot and stridelang, built
+together in `build/validate` (superproject `build/validate-super`).
+
+Done in stridejit:
+
+- **The JIT validates by default.** `StrideEnvironment`'s `m_validate`
+  starts on; only stride's `--no-validate` turns it off.
+- **Library errors are reported to the library's tests.** Errors in files
+  under STRIDEROOT used to be dropped for every program; now they are
+  reported when the program being compiled is itself in STRIDEROOT, so
+  `stridetest` on the library's tests validates the library code they use.
+- **Host functions are checked.** `registerHostFunction(name, fn)` records
+  a C function with the C++ type it was compiled with
+  (`hostfunction.hpp`), and binds it. `compileInMemory` compares every
+  external declaration in the module with it before linking and fails on a
+  mismatch, naming the platformModule, its file and line, and both
+  signatures. The JIT's own 34 runtime functions are registered the same
+  way. Functions found only in the process are listed by
+  `uncheckedHostFunctions()`.
+- **No hard-coded `ResetDomain`.** The generator treated a module entity
+  in a domain named `ResetDomain` (declared nowhere) as making the module
+  domain-only. It now applies that to any entity whose `domain:` names a
+  declared domain outright, and the test declares its `ResetDomain`.
+- **Template types are checked.** IR types written in a `processing:`
+  call template must agree with the declared inputs and outputs.
+
+- **The check found a real boundary bug.** The JIT's GPIO functions took
+  `uint8_t` where the program passes a `Switch` (`i1`, upper bits
+  undefined); the C side masked the bit by hand. A `Switch` now crosses as
+  a C `bool`: the JIT marks `i1` parameters and results `zeroext`, as C
+  compilers do, and the GPIO runtime takes `bool`.
+- **What validation found, fixed.** In stridejit fixtures: ten
+  `reset: Reset` naming a trigger that was commented out (the JIT dropped
+  the reset; the mistake is kept in `loop_undeclared_reset.stride` for the
+  tests), `default:` on a trigger, `propertyBlock`, a shadowing iterator.
+  In the library: `Window/Functions.stride` named a signal `Size` (a data
+  type), three loops in `CallableTest.stride` reset by an undeclared
+  `Reset`, two size constants without `type: Int`. The PIO encoder read a
+  `streams:` property states don't have; it reads `onProcess:`, and the CPU
+  code generator leaves the state machines of a hardware domain to it.
+- **Validator false positives, fixed.** A signal read only as a call's
+  property got no rate (it takes the call's, or its own domain's). A
+  module's array sized by the module's own constant wasn't found. A
+  `functionTest`'s streams couldn't see its target's entities: the schema
+  now marks a typeProperty `providesScope: on` (`target`, `function`) and
+  the validator scopes the streams by it. Constraints can now compute
+  (`n * (n - 1)`); one whose values can't be known while compiling (a port
+  rate inside a module's own definition) is a warning, not an error with no
+  text.
+
+Tests (Release build `build/validate-release`): stridejit 351/352 (the
+cache benchmark can't pass while the compiler has uncommitted changes),
+stridegen 145/145, strideutils 114/115 (the lint test that needs the repos
+side by side), strideparser 68/68, library tests under `stridetest`
+127/136 (before the decision on defaults below).
+
+- **Defaults are literals or constants** (decided 2026-12-03). `signal`'s
+  `default:`/`value:` and `switch`'s `default:` accept a literal or a
+  constant; a constant must have its value before defaults are set (given
+  in its declaration, or filled by a top-level or `onLoad:` stream), else
+  `DefaultNotReady`. The JIT's case for a default naming the module's main
+  input is gone. `Select` now takes its condition as its main input
+  (`Cond >> Select(whenOn: A whenOff: B)`), which fixed two callers that
+  already wrote it that way and were silently wrong; `Timer`, the sequencer
+  pass and the tests use it. `Kalman` starts its state from
+  `initialX`/`initialP` with explicit streams on the first sample.
+
+Tests after these changes: stridejit 351/352, stridegen 148/148, library
+tests 136/136. No example changed result.
+
+Still to do:
+
+- boardgame: register the `__game_*` functions with
+  `registerHostFunction` (after the submodule bump).
+- AOT: generate C prototypes from the platformModule declarations, with
+  exact C types (`UInt32` as `uint32_t`), for the C runtimes to include,
+  so the C compiler checks the boundary on targets too.
+- Differential testing of stridejit against stridegen.
