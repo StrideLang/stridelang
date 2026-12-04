@@ -81,7 +81,7 @@ second way of writing the same thing.
 | **`@` with three meanings** | Variant tag, peripheral address and stream domain prefix share one symbol. | Keep `@` for variant tags and the stream domain prefix. A peripheral's base address becomes an `address:` property, written once in the hardware files. |
 | **The fast data parsers** (`StrideDocument`, `StrideReader`) | A second parser that can disagree with the compiler's. | Either retire them, or test them against the compiler's parser on the corpus. |
 | **IR types written in external call templates** (`call i32 @f(i32 %%intokens:0%%)`, 30 of 199 templates) | They decide nothing: the call's type comes from the platformModule's `inputs:`/`outputs:`. They can only drift. | Step 1 makes a disagreement an error; then `stride fmt` rewrites them to the short form (`@f %%intokens:0%%`), and the typed form is retired. |
-| **Hard-coded names in the compiler**: member names in `codeanalysis.cpp` (`size`, `rate`, `frame`, `status`) | Behaviour that isn't in the schema, so neither a model nor the validator can see it. | Read from the schema, as `resolveMemberAccess` already does for member types. |
+| **Hard-coded names in the compiler**: member names in `codeanalysis.cpp` (`size`, `rate`, `frame`, `status`), and the `Sleep` module, which the generator recognises by name | Behaviour that isn't in the schema, so neither a model nor the validator can see it. | Read from the schema, as `resolveMemberAccess` already does for member types. |
 
 ## What is missing
 
@@ -339,22 +339,43 @@ tests 136/136. No example changed result.
   boardgame bumped its submodules, registers its 33 `__game_*` functions,
   and its GameReader runs the full `CodeValidator` (it prepares the tree
   itself, so the JIT's check was skipped): the games, game library and
-  fixtures validate clean. Four libgame tests (`Reader.Supply*`,
-  `Reader.ScenariosSupplies`, `Othello.RandomGamesMatchReference`) fail
-  before and after the bump, so not from this work.
-- **First differential run.** `stridetest -O0` against `-O2` over every
-  test file: 25 of 26 agree. `TestPackageTest.stride` (one
-  `Assertions::AssertInRange` passthrough) passes at `-O2` and hangs at
-  `-O0`, but only with a Release `stridetest`: a Debug one passes at both.
-  The process function returns normally; a host loop that is bounded in
-  the source never ends, which points at `-O0` JIT code not preserving
-  something the Windows x64 convention requires (a callee-saved register,
-  or the shadow space). Not found yet.
+  fixtures validate clean.
+- **A callable's streams run in the order written.** Since the multidomain
+  module change (stridejit `38fdfec`), a callable's code was grouped by
+  domain and joined domain by domain, for every callable, not only the
+  multidomain modules that are split. A loop whose streams read a property
+  bound to a domain signal had them moved after the others, so libgame's
+  `CountOfPropertyInSupply` counted with the previous iteration's switch
+  and left (`terminateWhen`) before the last item; four libgame tests
+  failed. Fixed in stridejit `e53553a`.
+- **Gaps in the stream dependency analysis** (stridegen
+  `ConnectionAndDependencyAnalyzer`, used to order a domain's streams into
+  rate stages), found while looking for the above and not yet changed: a
+  write to a persistent signal followed by a read in a later stream is not
+  a dependency; write-after-read is not tracked; calls with side effects
+  are ordered only through shared names. Belongs to the stream-order plan.
+- **First differential run, and what it found.** `stridetest -O0`
+  against `-O2` over every test file: 25 of 26 agreed.
+  `TestPackageTest.stride` hung at `-O0` with a Release host. The cause:
+  the library's `Error` module named port entities (`Trigger`,
+  `Message`) it never declared; the normalizer declared them silently as
+  `Real` signals, so `AssertInRange`'s `message:` string (16 bytes) was
+  stored into an 8-byte temporary, overwriting the host's stack at `-O0`
+  (at `-O2` the dead store is removed). Fixed three ways:
+  - the JIT fails the compile when a value can't be converted to the
+    callee's parameter type, instead of storing past the temporary;
+  - the validator reports a port whose entity the callable doesn't
+    declare (the normalizer still declares it, marked, so the error
+    points at what was written). It found the same mistake in
+    `Oscillator` and `TableOscillator` (`phase:` and `reset:`), whose
+    `phase:` had no effect; both now declare and use them;
+  - a call that leaves out a property with no default fails to compile
+    (it used to pass the others shifted onto the wrong parameters); an
+    omitted trigger property is `off`, since nothing drives it.
 
 Still to do:
 
-- The `-O0` hang above: find the register or stack slot the generated code
-  clobbers, then add the `-O0`/`-O2` comparison to CI.
+- Add the `-O0`/`-O2` comparison to CI.
 - Prototypes for String, status and list functions (the lowered pointer
   types need the runtimes' C names).
 - Differential testing: `-O0` against `-O2` first, then a target
