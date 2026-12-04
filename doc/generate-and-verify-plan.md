@@ -373,8 +373,42 @@ tests 136/136. No example changed result.
     (it used to pass the others shifted onto the wrong parameters); an
     omitted trigger property is `off`, since nothing drives it.
 
+- **Library mistakes found by validating library files one by one.**
+  Fixed: `Probe` declared `value Label` (`value` is not a kind); `IO/Console`
+  and `IO/Osc` had signals with string defaults (now `string`s); `Sleep`'s
+  domain port names a `string TargetDomain` (the Desktop framework's
+  convention); `BandLimitedSaw` wrapped its phase with `onTermination:` on
+  a reaction, which reactions don't have and the JIT doesn't implement even
+  for loops, so the phase never wrapped (it now subtracts 1).
+- **No more swallowed argument errors.** When the code generator can't
+  collect a call's arguments ("exprs is empty...", "Can't process
+  argument") the compile fails; it used to log and go on, leaving the call
+  out.
+- **Library code doesn't name domains.** With the library's own tests, a
+  declaration in a `library/` file (outside `tests/`) whose `domain:` names
+  a declared domain is `NamedDomainInLibrary`; port-relative domains
+  (`OutputPort.domain`) are how library code gets one.
+
 Still to do:
 
+- **Library modules still broken:** `BandLimitedSaw` outputs 0 at every
+  tick (its call arguments are not collected; with the change above it no
+  longer compiles); `IO/Osc` uses `_oscInType`, which doesn't exist, and
+  has a stream size mismatch. `onTermination:` is in the loop schema but
+  not implemented: implement it or remove it.
+- **Validate every library declaration.** Library tests only validate
+  what they use. A test that validates each library file needs its
+  package (sibling files: `BiQuad`, `Section`) and, for files that call
+  platform modules, each framework that provides them (`__I2cWriteByte`,
+  the console, MIDI, OSC and serial modules).
+- **The Desktop framework's timer domain doesn't validate** (found
+  2026-12-03, in `frameworks/Desktop/1.0/platformlib/Domains.stride:64`):
+  `configuration: [_TimerRate]` is folded into its value `[1000]` before
+  validation, and the resource schema allows only
+  `[_ResourceConfigurationType, _StringLiteral]`. The message is also
+  garbled: the validator's list check (`failAllowed`) reports
+  `ConstraintFail` with tokens in another order than that error's text
+  expects.
 - Add the `-O0`/`-O2` comparison to CI.
 - Prototypes for String, status and list functions (the lowered pointer
   types need the runtimes' C names).
