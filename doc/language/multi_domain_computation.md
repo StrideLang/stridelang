@@ -46,17 +46,17 @@ flowchart TD
 ### 2.1 Unified Domain Model
 A domain (`_domainDefinition`) defines a discrete execution boundary. Its internal dataflow streams, state machines, and reactions are completely backend-agnostic. The domain's **`framework`** property selects the compilation engine:
 
-- When `framework: _JitFramework`, the domain compiles directly into in-memory LLVM IR functions.
+- When `framework: _DesktopFramework`, the domain compiles directly into in-memory LLVM IR functions.
 - When `framework: _CppFramework` or embedded toolchains (e.g. `_PicoSDKFramework`), the domain compiles through Ahead-Of-Time (AOT) C++ template emission or native object compilation via `stridec`.
 
 ```stride
 _domainDefinition AudioDomain {
-    framework: _JitFramework
+    framework: _DesktopFramework
     rate: 48000
 }
 
 _domainDefinition ControlDomain {
-    framework: _JitFramework
+    framework: _DesktopFramework
     rate: 1000
     parentDomain: AudioDomain
 }
@@ -114,16 +114,16 @@ When two domains share a common ancestor domain (`commonAncestor(DomainA, Domain
 ### Example: Produce-Consume over Shared Memory
 ```stride
 _domainDefinition RootDomain {
-    framework: _JitFramework
+    framework: _DesktopFramework
 }
 
 _domainDefinition ProduceDomain {
-    framework: _JitFramework
+    framework: _DesktopFramework
     parentDomain: RootDomain
 }
 
 _domainDefinition ConsumeDomain {
-    framework: _JitFramework
+    framework: _DesktopFramework
     parentDomain: RootDomain
 }
 
@@ -229,7 +229,7 @@ connection _PCToPicoUart {
     baudRate: 115200
     port: 0
 
-    sourceFramework: _JitFramework
+    sourceFramework: _DesktopFramework
     sourceDomains: [ "DesktopDomain" ]
     destinationFramework: _PicoSDKFramework
     destinationDomains: [ "McuDomain" ]
@@ -283,10 +283,10 @@ connection _PCToPicoUart {
 
 | Alias | Meaning | AVR | JIT |
 |---|---|---|---|
-| `PlatformLoopDomain` | Runs again as soon as it finishes, like Arduino `loop()`. `Sleep` suspends only this domain. | `AvrLoopDomain` | `JitLoopDomain` |
-| `PlatformTimerDomain` | Runs periodically from a timer at `PlatformTimerRate` | `AvrTickDomain` | `JitTimerDomain` |
+| `PlatformLoopDomain` | Runs again as soon as it finishes, like Arduino `loop()`. `Sleep` suspends only this domain. | `AvrLoopDomain` | `DesktopLoopDomain` |
+| `PlatformTimerDomain` | Runs periodically from a timer at `PlatformTimerRate` | `AvrTickDomain` | `DesktopTimerDomain` |
 | `PlatformTimerRate` | The timer's rate in Hz | `1000` | `1000` |
-| `PlatformAudioDomain` | Runs once per audio sample at `PlatformAudioRate` | — | `JitAudioDomain` |
+| `PlatformAudioDomain` | Runs once per audio sample at `PlatformAudioRate` | — | `DesktopAudioDomain` |
 
 `RootDomain` already means "runs once at startup" everywhere and needs no alias. A `domain:`, `parentDomain:` or `Sleep(domain:)` naming an alias is replaced by the domain it stands for before anything else is resolved.
 

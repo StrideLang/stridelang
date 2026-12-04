@@ -61,6 +61,7 @@ add_library(stridec_driver STATIC
     src/device_probe.cpp
     src/stm32_board.cpp
     src/target_runner.cpp
+    src/desktop_project.cpp
 )
 
 target_include_directories(stridec_driver PUBLIC
@@ -99,6 +100,34 @@ if (TARGET StrideRuntime)
         string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _hex "${_hex}")
         string(APPEND _stride_embedded_text "inline constexpr unsigned char ${_name}[] = {${_hex}0x00};\n")
     endforeach()
+    # The whole runtime, for desktop projects: each file at the path the
+    # project keeps it under (runtime/<path>)
+    set(_desktop_index 0)
+    set(_desktop_table "")
+    foreach(_entry
+            "src/strideruntime_string.c|strideruntime_string.c"
+            "src/strideruntime_random.cpp|strideruntime_random.cpp"
+            "src/strideruntime_sleep.cpp|strideruntime_sleep.cpp"
+            "src/strideruntime_gpio.cpp|strideruntime_gpio.cpp"
+            "include/stride/stridejit/stride_status.h|stride/stridejit/stride_status.h"
+            "include/stride/stridejit/strideruntime_string.h|stride/stridejit/strideruntime_string.h"
+            "include/stride/stridejit/strideruntime_random.h|stride/stridejit/strideruntime_random.h"
+            "include/stride/stridejit/strideruntime_sleep.h|stride/stridejit/strideruntime_sleep.h"
+            "include/stride/stridejit/strideruntime_gpio.h|stride/stridejit/strideruntime_gpio.h"
+            "include/stride/stridejit/stride_domain_table.h|stride_domain_table.h")
+        string(REPLACE "|" ";" _entry "${_entry}")
+        list(GET _entry 0 _relative)
+        list(GET _entry 1 _projectPath)
+        set(_file "${_stride_runtime_dir}/${_relative}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_file}")
+        file(READ "${_file}" _hex HEX)
+        string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _hex "${_hex}")
+        string(APPEND _stride_embedded_text "inline constexpr unsigned char kDesktopRuntimeFile${_desktop_index}[] = {${_hex}0x00};\n")
+        string(APPEND _desktop_table "    {\"${_projectPath}\", kDesktopRuntimeFile${_desktop_index}, sizeof(kDesktopRuntimeFile${_desktop_index}) - 1},\n")
+        math(EXPR _desktop_index "${_desktop_index} + 1")
+    endforeach()
+    string(APPEND _stride_embedded_text "struct EmbeddedRuntimeFile {\n  const char *path;\n  const unsigned char *data;\n  unsigned long long size;\n};\n")
+    string(APPEND _stride_embedded_text "inline constexpr EmbeddedRuntimeFile kDesktopRuntimeFiles[] = {\n${_desktop_table}};\n")
     string(APPEND _stride_embedded_text "#endif\n")
     file(CONFIGURE OUTPUT "${_stride_embedded}" CONTENT "${_stride_embedded_text}" @ONLY)
     target_include_directories(stridec_driver PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")

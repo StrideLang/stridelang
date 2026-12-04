@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include "stride/stridejit/strideruntime_string.h"
+#include "stridec/desktop_project.hpp"
 #include <atomic>
 #include <chrono>
 #include <thread>
@@ -432,6 +433,12 @@ void printUnifiedHelp(std::ostream &os, const std::string &mode) {
        << "  --monitor                Open the serial COM port after flashing ('stride flash')\n"
        << "  --baud=<rate>            Override serial monitor baud rate (default: board baud)\n";
   }
+  os << "  --project-dir=<dir>      Desktop: where to write the CMake project "
+        "(default: <program>_desktop)\n"
+     << "  --library                Desktop: build the program as a static "
+        "library, without main()\n"
+     << "  --no-project             Desktop: write only the object, header and "
+        "manifest\n";
   os << "  --build-dir=<dir>        Directory for intermediate artifacts\n"
      << "  -O0, -O1, -O2, -O3, -Os, -Oz\n"
      << "                           Optimization level (default: 2)\n"
@@ -540,6 +547,11 @@ bool parseUnifiedOptions(const std::vector<std::string> &args,
         err << "stride: error: baud rate must be positive\n";
         return false;
       }
+    } else if (nextVal("--project-dir", opts.projectDir)) {
+    } else if (arg == "--library") {
+      opts.library = true;
+    } else if (arg == "--no-project") {
+      opts.noProject = true;
     } else if (nextVal("--build-dir", opts.buildDir)) {
     } else if (nextVal("--strideroot", opts.strideRoot)) {
     } else if (arg == "--upload" || arg == "--flash") {
@@ -1119,9 +1131,9 @@ bool inspectTargetDescriptor(const BoardBuildOptions &opts,
                                : (parentDir / (stem + ".o")))
           : std::filesystem::path(opts.outputFile);
   outDesc.kind = "desktop";
-  outDesc.system = "JIT";
+  outDesc.system = "Desktop";
   outDesc.board = "Host";
-  outDesc.framework = "JIT";
+  outDesc.framework = "Desktop";
   outDesc.triple = "host";
   outDesc.cpu = "generic";
   outDesc.artifact = objPath.generic_string();
@@ -1165,6 +1177,18 @@ std::string targetDescriptorToJson(const TargetDescriptor &desc) {
      << "  }\n"
      << "}\n";
   return ss.str();
+}
+
+// Where a desktop program's CMake project goes: --project-dir, else
+// <program>_desktop beside the source
+std::filesystem::path desktopProjectDir(const BoardBuildOptions &opts) {
+  if (!opts.projectDir.empty()) {
+    return opts.projectDir;
+  }
+  std::filesystem::path inPath(opts.inputFile);
+  const std::string dirName = inPath.stem().string() + "_desktop";
+  return inPath.parent_path().empty() ? std::filesystem::path(dirName)
+                                      : inPath.parent_path() / dirName;
 }
 
 bool buildDesktopTarget(const BoardBuildOptions &opts, std::ostream &out,
@@ -1215,6 +1239,11 @@ bool buildDesktopTarget(const BoardBuildOptions &opts, std::ostream &out,
     err << "stride: error: Stride desktop compilation failed\n";
     return false;
   }
+  // The table of domains a runtime runs (stride_domain_table.h)
+  if (!env.emitDomainTable()) {
+    err << "stride: error: could not add the domain table\n";
+    return false;
+  }
   if (!env.emitObjectFile(outObj.string(), "", "", "", "", "")) {
     err << "stride: error: failed to emit host object file: " << outObj.string()
         << "\n";
@@ -1238,6 +1267,19 @@ bool buildDesktopTarget(const BoardBuildOptions &opts, std::ostream &out,
   }
 
   out << "Built desktop target: " << outObj.string() << "\n";
+
+  if (!opts.noProject) {
+    DesktopProjectOptions project;
+    project.name = stem;
+    project.projectDir = desktopProjectDir(opts);
+    project.strideRoot = strideRoot;
+    project.framework = desktopFrameworkName();
+    project.library = opts.library;
+    project.verbose = opts.verbose;
+    if (!writeDesktopProject(env, project, out, err)) {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -1305,6 +1347,20 @@ int runUnifiedCommand(const std::vector<std::string> &args,
   }
   if (!buildDesktopTarget(opts, out, err)) {
     return 1;
+  }
+  // Run what a user ships: the project's executable, built with CMake
+  if (mode == "run" && !opts.noProject && !opts.library) {
+    const std::string cmake = findCMake();
+    if (!cmake.empty()) {
+      const int status = runDesktopProject(
+          desktopProjectDir(opts),
+          std::filesystem::path(opts.inputFile).stem().string(), cmake,
+          opts.verbose, out, err);
+      return status < 0 ? 1 : status;
+    }
+    err << "stride: warning: CMake was not found (set STRIDE_CMAKE or put "
+           "cmake on PATH); running the program in the JIT instead, where "
+           "only the loop and timer domains run\n";
   }
   if (mode == "run") {
     const std::string effectiveRoot =

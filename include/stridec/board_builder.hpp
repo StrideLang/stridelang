@@ -45,6 +45,10 @@ struct BoardBuildOptions {
   // Run CodeValidator after resolving; --no-validate turns it off
   bool validate = true;
   int optimizationLevel = 2;
+  // Desktop: the CMake project written next to the program
+  std::string projectDir; // empty: <program>_desktop beside the source
+  bool library = false;   // a static library instead of an executable
+  bool noProject = false; // only the object, header and manifest
 };
 
 struct SerialDeviceInfo {
@@ -54,9 +58,9 @@ struct SerialDeviceInfo {
 
 struct TargetDescriptor {
   std::string kind;      // "embedded" or "desktop"
-  std::string system;    // e.g. "AVR", "JIT"
+  std::string system;    // e.g. "AVR", "Desktop"
   std::string board;     // e.g. "ArduinoUno" or "Host"
-  std::string framework; // e.g. "AVR", "JIT"
+  std::string framework; // e.g. "AVR", "Desktop"
   std::string triple;    // e.g. "avr" or host triple
   std::string cpu;       // e.g. "atmega328p" or "generic"
   std::string artifact;  // .elf or desktop executable/object

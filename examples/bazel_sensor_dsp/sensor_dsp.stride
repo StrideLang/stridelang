@@ -1,5 +1,5 @@
 _domainDefinition SensorDSP {
-    framework: _JitFramework
+    framework: _DesktopFramework
     rate: -1
     inputs: [
         signal RawSensorValue { domain: SensorDSP type: Real }

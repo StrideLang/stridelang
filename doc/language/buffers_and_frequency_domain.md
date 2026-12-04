@@ -304,7 +304,7 @@ The view is in bounds and in order on every tick, not only when `ready` is on.
 ### Phase 0: Stabilize what's merged
 - [ ] Split the working-tree changes into (a) buffer work and (b) unrelated fixes; commit both.
 - [ ] Build and run `JITBufferTest` (section 6) and fix failures.
-- [x] Add `framework: _JitFramework` to the fixtures.
+- [x] Add `framework: _DesktopFramework` to the fixtures.
 - [x] Reset buffer state in `Domain_init`.
 
 ### Phase 1: Make `buffer` a first-class, explicit entity

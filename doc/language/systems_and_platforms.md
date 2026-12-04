@@ -193,7 +193,7 @@ Every option is a group of constants in `library/1.0/Gpio.stride` (a `typeClass`
 * A value is supported on a pin exactly when one of its port's `gpioField`s has a code for it, or the device lists it in `gpio.emulated`. Anything else is an error that names the pin and the supported values, for example `gpioPin Button: pull PullDown is not supported by ATmega328P pin PortD.2 (supported: PullNone, PullUp)`.
 * It also reports keys that don't fit the mode, a function the pin can't carry, a pin the runtime reserves (D0 and D1 on an Uno), two gpioPins using one chip pin differently, a `DigitalOut` on an input pin and a `DigitalIn` on an analog pin.
 * Every gpioPin is set up once at startup in `RootDomain`'s `onLoad`: port clocks, initial levels, pulls/drive/slew, function select, then mode and direction, so outputs never glitch.
-* `DigitalOut`, `DigitalIn` and `Led` read the registers through the framework's `_GpioWrite` and `_GpioRead`. The compiler fills in each pin's addresses and masks, so programs never see them. Under the JIT framework the registers are simulated, so a board's program runs and can be tested on the desktop.
+* `DigitalOut`, `DigitalIn` and `Led` read the registers through the framework's `_GpioWrite` and `_GpioRead`. The compiler fills in each pin's addresses and masks, so programs never see them. Under the Desktop framework the registers are simulated, so a board's program runs and can be tested on the desktop.
 
 ### 6.5 Cost on AVR
 

@@ -11,7 +11,7 @@ Create a test file named `PassthruTest.stride` (standard assertions like `Expect
 
 ```stride
 _domainDefinition TestDomain {
-    framework: _JitFramework
+    framework: _DesktopFramework
     rate: -1
     inputs:  [ signal In  { domain: TestDomain type: Real } ]
     outputs: [ signal Out { domain: TestDomain type: Real } ]
@@ -197,7 +197,7 @@ When testing multiple modules connected in a stream pipeline, or testing rate co
 ```stride
 # Instantiate modules within a domain
 _domainDefinition AudioDomain {
-    framework: _JitFramework
+    framework: _DesktopFramework
     rate: 44100
     inputs:  [ signal In  { domain: AudioDomain type: Real } ]
     outputs: [ signal Out { domain: AudioDomain type: Real } ]

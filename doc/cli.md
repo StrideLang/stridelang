@@ -5,7 +5,7 @@ Stride provides two CLI executables:
 * **`stride`** — Unified toolchain manager and driver (`compile`, `build`, `flash`, `run`, `devices`, `debug-config`, `system`, `component`, `tool`, `python`, `env`, `doctor`, `setup`).
 * **`stridec`** — Clang-style Ahead-Of-Time (AOT) compiler driver for object files, static archives, C headers, and pre-built Arduino libraries.
 
-Board firmware has one path: `stride build` builds it, `stride flash` builds and uploads it, and `stride run` builds, uploads, and monitors it. `stride build` and `stride run` also support desktop/JIT targets. `stridec` does not link or upload firmware.
+Board firmware has one path: `stride build` builds it, `stride flash` builds and uploads it, and `stride run` builds, uploads, and monitors it. `stride build` and `stride run` also support desktop targets. `stridec` does not link or upload firmware.
 
 ---
 
@@ -44,7 +44,7 @@ stride <file.stride> [compiler options...]   # Shorthand for `stride compile`
 
 ### `stride build` / `stride flash` / `stride run` Options
 
-For board targets, these commands inspect the `.stride` file's `use <System> version <ver> on <Board>` declaration (or `--boardOverride`), resolve the hardware chain (`HardwareResolver`: board → device → core), generate `stride_board.h`, compile the target C runtime, and link the firmware image (`.elf`, `.hex`, or `.uf2`). `stride flash` uploads the firmware; `stride run` uploads it and opens the serial COM port monitor by default. For desktop/JIT targets, `stride build` emits the desktop object/manifest and `stride run` executes it.
+For board targets, these commands inspect the `.stride` file's `use <System> version <ver> on <Board>` declaration (or `--boardOverride`), resolve the hardware chain (`HardwareResolver`: board → device → core), generate `stride_board.h`, compile the target C runtime, and link the firmware image (`.elf`, `.hex`, or `.uf2`). `stride flash` uploads the firmware; `stride run` uploads it and opens the serial COM port monitor by default. For desktop targets (`use Desktop version 1.0`, or no `use` line), `stride build` writes the object, header and manifest next to the program and a CMake project, `<program>_desktop/`, that builds an executable (or, with `--library`, a static library) with only the drivers and native libraries the program's domains use; `stride run` builds that project with CMake (`$STRIDE_CMAKE`, else `cmake` on `PATH`) and runs it, or, without CMake, runs the program in the JIT. See `strideroot/doc/desktop.md`.
 
 Each takes exactly one `.stride` file. Any option not listed below is an error.
 
@@ -66,6 +66,9 @@ The board is looked up next to the program first, so a project can keep its wiri
 | `--baud=<rate>` | `stride run` / `stride flash`. Override the serial monitor baud rate (defaults to the board's configured baud rate, or `115200`). |
 | `--strict` | Make a String write that can be cut off an error. |
 | `--no-validate` | `stride flash`. Skip the program checks run after resolving (see [Program checks](#program-checks)). |
+| `--project-dir=<dir>` | Desktop. Where to write the CMake project (default: `<program>_desktop` beside the program). |
+| `--library` | Desktop. Write a project that builds the program as a static library, without `main()`; `-D<NAME>_WITH_DRIVERS=ON` adds the host runtime and drivers. |
+| `--no-project` | Desktop. Write only the object, header and manifest. |
 | `--build-dir=<dir>`, `--build-dir <dir>` | Directory for intermediate artifacts (`<stem>.o`, `stride_board.h`, runtime `.o`). Defaults to `<outDir>/<stem>_build`. |
 | `-O0`, `-O1`, `-O2`, `-O3`, `-Os`, `-Oz` | Optimization level passed to LLVM (`-Os` / `-Oz` map to level `2`; default: `2`). |
 | `-I <dir>`, `-I<dir>` | Add directory to `.stride` include search path. |
