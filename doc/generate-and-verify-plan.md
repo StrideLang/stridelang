@@ -335,10 +335,26 @@ tests 136/136. No example changed result.
   `Switch` and masked the bit; it takes `bool`. PortableBlink (8 boards),
   SequencerDemo (7) and PortableI2c (2) build.
 
+- **Merged** (2026-12-03) into each repo's main, the superproject bumped.
+  boardgame bumped its submodules, registers its 33 `__game_*` functions,
+  and its GameReader runs the full `CodeValidator` (it prepares the tree
+  itself, so the JIT's check was skipped): the games, game library and
+  fixtures validate clean. Four libgame tests (`Reader.Supply*`,
+  `Reader.ScenariosSupplies`, `Othello.RandomGamesMatchReference`) fail
+  before and after the bump, so not from this work.
+- **First differential run.** `stridetest -O0` against `-O2` over every
+  test file: 25 of 26 agree. `TestPackageTest.stride` (one
+  `Assertions::AssertInRange` passthrough) passes at `-O2` and hangs at
+  `-O0`, but only with a Release `stridetest`: a Debug one passes at both.
+  The process function returns normally; a host loop that is bounded in
+  the source never ends, which points at `-O0` JIT code not preserving
+  something the Windows x64 convention requires (a callee-saved register,
+  or the shadow space). Not found yet.
+
 Still to do:
 
-- boardgame: register the `__game_*` functions with
-  `registerHostFunction` (after the submodule bump).
+- The `-O0` hang above: find the register or stack slot the generated code
+  clobbers, then add the `-O0`/`-O2` comparison to CI.
 - Prototypes for String, status and list functions (the lowered pointer
   types need the runtimes' C names).
 - Differential testing: `-O0` against `-O2` first, then a target
