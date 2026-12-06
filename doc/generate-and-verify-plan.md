@@ -401,14 +401,6 @@ Still to do:
   package (sibling files: `BiQuad`, `Section`) and, for files that call
   platform modules, each framework that provides them (`__I2cWriteByte`,
   the console, MIDI, OSC and serial modules).
-- **The Desktop framework's timer domain doesn't validate** (found
-  2026-12-03, in `frameworks/Desktop/1.0/platformlib/Domains.stride:64`):
-  `configuration: [_TimerRate]` is folded into its value `[1000]` before
-  validation, and the resource schema allows only
-  `[_ResourceConfigurationType, _StringLiteral]`. The message is also
-  garbled: the validator's list check (`failAllowed`) reports
-  `ConstraintFail` with tokens in another order than that error's text
-  expects.
 - Add the `-O0`/`-O2` comparison to CI.
 - Prototypes for String, status and list functions (the lowered pointer
   types need the runtimes' C names).
