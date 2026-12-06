@@ -1180,15 +1180,18 @@ std::string targetDescriptorToJson(const TargetDescriptor &desc) {
 }
 
 // Where a desktop program's CMake project goes: --project-dir, else
-// <program>_desktop beside the source
+// <program>_desktop beside the output (-o), else beside the source
 std::filesystem::path desktopProjectDir(const BoardBuildOptions &opts) {
   if (!opts.projectDir.empty()) {
     return opts.projectDir;
   }
   std::filesystem::path inPath(opts.inputFile);
   const std::string dirName = inPath.stem().string() + "_desktop";
-  return inPath.parent_path().empty() ? std::filesystem::path(dirName)
-                                      : inPath.parent_path() / dirName;
+  std::filesystem::path base = opts.outputFile.empty()
+                                   ? inPath.parent_path()
+                                   : std::filesystem::path(opts.outputFile)
+                                         .parent_path();
+  return base.empty() ? std::filesystem::path(dirName) : base / dirName;
 }
 
 bool buildDesktopTarget(const BoardBuildOptions &opts, std::ostream &out,

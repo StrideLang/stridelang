@@ -718,6 +718,36 @@ TEST_F(StridecDriverTest, ExamplesBuild) {
       continue;
     }
 
+    // A desktop example (use Desktop, no board): compiled to an object and
+    // header, without writing (and downloading for) its CMake project
+    {
+      strd::BoardBuildOptions inspectOpts;
+      inspectOpts.inputFile = program.string();
+      inspectOpts.strideRoot = strideRoot;
+      strd::BoardSpec spec;
+      std::string specErr;
+      if (!strd::inspectProgramBoard(inspectOpts, spec, specErr)) {
+        std::filesystem::path tempDir =
+            std::filesystem::temp_directory_path(ec) /
+            ("stride_example_" + name);
+        std::filesystem::remove_all(tempDir, ec);
+        std::filesystem::create_directories(tempDir, ec);
+        strd::BoardBuildOptions dopts;
+        dopts.inputFile = program.string();
+        dopts.outputFile = (tempDir / (name + ".o")).string();
+        dopts.strideRoot = strideRoot;
+        dopts.noProject = true;
+        std::ostringstream desktopOut;
+        std::ostringstream desktopErr;
+        EXPECT_TRUE(strd::buildDesktopTarget(dopts, desktopOut, desktopErr))
+            << name << ": " << desktopErr.str();
+        EXPECT_TRUE(std::filesystem::exists(tempDir / (name + ".o"))) << name;
+        std::filesystem::remove_all(tempDir, ec);
+        ++built;
+        continue;
+      }
+    }
+
     if (!hasAvr) {
       continue;
     }
@@ -1140,10 +1170,19 @@ TEST_F(StridecDriverTest, UnifiedBuildAndRunDesktopTarget) {
   EXPECT_TRUE(std::filesystem::exists(objOut));
   EXPECT_TRUE(std::filesystem::exists(tempDir / "sensor_dsp.h"));
   EXPECT_TRUE(std::filesystem::exists(tempDir / "sensor_dsp.target.json"));
+  // The CMake project goes beside the output, not the source
+  EXPECT_TRUE(std::filesystem::exists(tempDir / "sensor_dsp_desktop" /
+                                      "CMakeLists.txt"));
+  EXPECT_TRUE(std::filesystem::exists(tempDir / "sensor_dsp_desktop" /
+                                      "generated" / "manifest.json"));
 
+  // Without the project, stride run runs the program in the JIT
   out.str("");
   err.str("");
-  EXPECT_EQ(strd::runUnifiedCommand({inputFile, "-o", objOut.string()}, strideRoot, "run", out, err), 0)
+  EXPECT_EQ(strd::runUnifiedCommand({inputFile, "-o", objOut.string(),
+                                     "--no-project"},
+                                    strideRoot, "run", out, err),
+            0)
       << err.str();
   EXPECT_NE(out.str().find("Running desktop JIT target"), std::string::npos);
 
