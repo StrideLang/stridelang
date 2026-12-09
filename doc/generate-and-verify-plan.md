@@ -388,14 +388,26 @@ tests 136/136. No example changed result.
   declaration in a `library/` file (outside `tests/`) whose `domain:` names
   a declared domain is `NamedDomainInLibrary`; port-relative domains
   (`OutputPort.domain`) are how library code gets one.
+- **`BandLimitedSaw` works.** Its `SafeFrequency` read a list input from
+  another domain, which multidomain splitting lost, so the saw output 0.
+  It now runs in the frequency port's domain; `BandLimitedSawTest` checks
+  the samples and the wrap.
+- **Modules no framework can run are marked.** `IO/Console`, `IO/Midi`,
+  `IO/Osc`, `IO/Serial` and `Domain`'s `Exit` call platform modules that
+  no framework provides. Each file and module `meta` says so, and using one
+  fails to compile: "no declaration for `__OscOut()`", followed by "used
+  by" lines that end at the user's own call. (`Osc::In` declared a block of
+  the nonexistent type `_oscInType`, which compiled to nothing; it now
+  calls `__OscIn` like the others.)
 
 Still to do:
 
-- **Library modules still broken:** `BandLimitedSaw` outputs 0 at every
-  tick (its call arguments are not collected; with the change above it no
-  longer compiles); `IO/Osc` uses `_oscInType`, which doesn't exist, and
-  has a stream size mismatch. `onTermination:` is in the loop schema but
-  not implemented: implement it or remove it.
+- **`onTermination:` for loops.** It is in the loop schema but not
+  implemented. A first version (fire the trigger after the loop ends) is
+  in stridejit's stash "onTermination for loops (validate-everywhere)",
+  not built or tested.
+- **Cross-domain list inputs in multidomain modules are lost** (the
+  `BandLimitedSaw` bug above was worked around, not fixed).
 - **Validate every library declaration.** Library tests only validate
   what they use. A test that validates each library file needs its
   package (sibling files: `BiQuad`, `Section`) and, for files that call
