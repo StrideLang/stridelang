@@ -103,6 +103,14 @@ Every domain generates four standardized C lifecycle functions:
 | `<Domain>_process(...)` | Execution tick. | Evaluates domain streams, reactions, and active state transitions. |
 | `<Domain>_cleanup(void *state)` | Teardown. | Terminates worker threads and releases acquired resources. |
 
+### 4.4 Resource Rules the Compiler Checks
+Frameworks declare their hardware and runtime services as `resource`s. The validator checks them in four ways:
+
+- **Availability**: a platform module lists the resources it needs (`resources: [...]`). Calling it in a domain that doesn't hold them, counting each resource's `dependsOn`, is `MissingDomainResource`. Interrupt domains leave out resources that aren't safe there (the serial port, the tick timer), so `Print` can't run in an interrupt.
+- **One domain at a time**: a resource with `exclusive: on` can be held by one active domain only (`ExclusiveResourceConflict`).
+- **A limited number of domains**: `maxInstances: N` (`ResourceInstanceLimitExceeded`).
+- **Uses that can't be mixed**: `excludes: [...]` names resources a program can't use together with this one, in any domain (`ConflictingResourceUse`). Either side may list the other. AVR, STM32 and Pico split their serial port this way. Text (`Print`, `PrintLn`, the number printers) uses `_<Fw>SerialText`, and raw bytes (`WriteByte`) use `_<Fw>SerialBytes`. The text resource excludes the bytes one, because text would land inside a byte protocol's frames. Reading bytes needs only the port, so it works with either.
+
 ---
 
 ## 5. Systems & Inter-Domain Bridging
