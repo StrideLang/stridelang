@@ -1900,8 +1900,7 @@ bool buildAndUploadStm32Firmware(const BoardBuildOptions &opts,
   }
   if (opts.verbose) {
     out << "Clocks: " << board.clock.tree.coreClock << " "
-        << board.clock.coreHz << " Hz, started in "
-        << board.clock.start.operations.size() << " register steps\n";
+        << board.clock.coreHz << " Hz\n";
   }
 
   const std::filesystem::path cmakeBuildDir =
@@ -2464,6 +2463,37 @@ bool buildBoardFirmware(const BoardBuildOptions &opts, std::ostream &out,
       } else {
         err << "stride: warning: could not write " << layoutPath.string()
             << "\n";
+      }
+    }
+    // The clock start-up, from the device's clockSequence: the program
+    // object defines __stride_clocks_start(), which the runtime's main()
+    // calls first. A sequence an SDK runs (sdkDefine) has no operations.
+    if (hasClockTree(*hw)) {
+      const ClockTreeResult tree = evaluateClockTree(*hw);
+      const ClockStartPlan plan =
+          tree.ok ? planClockStart(*hw, tree) : ClockStartPlan{};
+      if (!tree.ok || !plan.ok) {
+        err << "stride: error: " << (tree.ok ? plan.error : tree.error)
+            << "\n";
+        return false;
+      }
+      if (!plan.operations.empty()) {
+        const auto bits = hw->intProperty("registerBits");
+        std::string clockError;
+        if (!bits) {
+          clockError = hw->name() + " starts its clocks with register "
+                                    "writes, but its core gives no "
+                                    "registerBits";
+        } else if (env.emitClockStart(plan.operations, unsigned(*bits),
+                                      clockError) &&
+                   opts.verbose) {
+          out << "Clock start-up: " << plan.operations.size()
+              << " operations\n";
+        }
+        if (!clockError.empty()) {
+          err << "stride: error: " << clockError << "\n";
+          return false;
+        }
       }
     }
     if (!env.emitObjectFile(progObj.string(), triple, cpu, "", "static", "")) {

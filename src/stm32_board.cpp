@@ -460,22 +460,9 @@ std::string stm32BoardHeader(const ResolvedHardware &hw,
     }
   }
   h << "\n */\n"
-    << "#define STRIDE_CORE_CLOCK_HZ " << c.coreHz << "UL\n\n"
-    << "/* How the clocks start, from the device's clockSequence, in order:\n"
-    << " * STRIDE_CLOCK_MODIFY(address, clear, set) and\n"
-    << " * STRIDE_CLOCK_WAIT(address, mask, value). */\n"
-    << "#define STRIDE_CLOCK_STEPS";
-  for (const auto &op : c.start.operations) {
-    h << " \\\n  "
-      << (op.kind == ClockOperation::Kind::Modify ? "STRIDE_CLOCK_MODIFY("
-                                                  : "STRIDE_CLOCK_WAIT(")
-      << hex(uint64_t(op.address)) << ", " << hex(op.mask) << ", "
-      << hex(op.value) << ")";
-    if (!op.reason.empty()) {
-      h << " /* " << op.reason << " */";
-    }
-  }
-  h << "\n\n";
+    << "#define STRIDE_CORE_CLOCK_HZ " << c.coreHz << "UL\n"
+    << "/* The program starts these clocks itself: stride build compiles the\n"
+    << " * device's clockSequence into __stride_clocks_start. */\n\n";
 
   const auto &k = board.console;
   h << "/* Console */\n"

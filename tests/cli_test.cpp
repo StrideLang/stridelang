@@ -1,4 +1,5 @@
 #include "gtest/gtest.h"
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -1503,19 +1504,9 @@ TEST_F(StridecDriverTest, Stm32BoardClocksAndConsoleFromData) {
   EXPECT_NE(header.find("#define STRIDE_CORE_CLOCK_HZ 168000000UL"),
             std::string::npos);
   EXPECT_NE(header.find(" *   Pclk1 42 MHz\n"), std::string::npos);
-  // The steps the runtime runs: the PLL's factors, then 5 wait states.
-  EXPECT_NE(header.find("STRIDE_CLOCK_MODIFY(0x40023804UL, 0x0F437FFFUL, "
-                        "0x07005410UL) /* MainPll, PllSource Hsi, PllP, PllQ */"),
-            std::string::npos)
-      << header;
-  EXPECT_NE(header.find("STRIDE_CLOCK_WAIT(0x40023C00UL, 0x0000000FUL, "
-                        "0x00000005UL)"),
-            std::string::npos);
-  // The last step has no line continuation after it.
-  const auto steps = header.find("#define STRIDE_CLOCK_STEPS");
-  const auto stepsEnd = header.find("\n\n", steps);
-  ASSERT_NE(stepsEnd, std::string::npos);
-  EXPECT_NE(header[stepsEnd - 1], '\\');
+  // The program starts the clocks itself (__stride_clocks_start), so the
+  // header has no steps for the runtime.
+  EXPECT_EQ(header.find("STRIDE_CLOCK"), std::string::npos) << header;
   EXPECT_EQ(header.find("STRIDE_RCC"), std::string::npos);
   EXPECT_NE(header.find("#define STRIDE_CONSOLE_BASE 0x40004400UL"),
             std::string::npos);
@@ -1532,8 +1523,10 @@ TEST_F(StridecDriverTest, Stm32BoardClocksAndConsoleFromData) {
   EXPECT_FALSE(f7.console.usartV1);
   EXPECT_EQ(f7.console.clock, "Pclk2");
   EXPECT_EQ(f7.console.clockHz, 108000000);
-  const std::string f7header = strd::stm32BoardHeader(*f7hw, f7);
-  EXPECT_NE(f7header.find("/* PWR: over-drive on (ODEN) */"), std::string::npos);
+  EXPECT_TRUE(std::any_of(f7.clock.start.operations.begin(),
+                          f7.clock.start.operations.end(), [](const auto &op) {
+                            return op.reason == "PWR: over-drive on (ODEN)";
+                          }));
   auto nucleo = resolver.resolve("STM32F7", "NucleoF767ZI", &error);
   ASSERT_TRUE(nucleo.has_value()) << error;
   strd::Stm32Board n;
@@ -1595,11 +1588,11 @@ TEST_F(StridecDriverTest, Stm32BoardClocksAndConsoleFromData) {
   // A slower AHB is fine once `clock` says so, and needs fewer wait states.
   strd::Stm32Board half;
   ASSERT_TRUE(resolve("HalfAhbClock", half, error)) << error;
-  auto halfhw = resolver.resolve("STM32F4", "HalfAhbClock", &error);
-  ASSERT_TRUE(halfhw.has_value());
-  EXPECT_NE(strd::stm32BoardHeader(*halfhw, half)
-                .find("/* flash: 2 wait states for 84 MHz at vdd 3 V */"),
-            std::string::npos);
+  EXPECT_TRUE(std::any_of(half.clock.start.operations.begin(),
+                          half.clock.start.operations.end(), [](const auto &op) {
+                            return op.reason ==
+                                   "flash: 2 wait states for 84 MHz at vdd 3 V";
+                          }));
 
   // What the hardware can't do is an error naming the board and the limit.
   strd::Stm32Board bad;
