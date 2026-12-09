@@ -400,6 +400,14 @@ tests 136/136. No example changed result.
   the nonexistent type `_oscInType`, which compiled to nothing; it now
   calls `__OscIn` like the others.)
 
+- **Serial text and raw bytes can't be mixed.** A resource's `excludes`
+  names resources a program can't also use (`ConflictingResourceUse`).
+  AVR, STM32 and Pico split sending on the serial port into text and
+  bytes resources, and text excludes bytes.
+- **`ExamplesBuild` passes.** SequencerDemo picks its board with a `Board`
+  feature, like the other examples; its Desktop variant builds as a
+  desktop object.
+
 Still to do:
 
 - **`onTermination:` for loops.** It is in the loop schema but not
@@ -419,6 +427,3 @@ Still to do:
 - Differential testing: `-O0` against `-O2` first, then a target
   simulator. (There is no second code generator: stridegen's C++ one is
   gone.)
-- stridelang's `ExamplesBuild` test fails on this branch's base:
-  SequencerDemo's default rig is `Desktop`, which has no board (the main
-  checkout has uncommitted changes to that example).
