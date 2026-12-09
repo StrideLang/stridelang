@@ -676,6 +676,29 @@ TEST_F(StridecDriverTest, ExamplesBuild) {
       ++built;
     };
 
+    // A desktop program (use Desktop, no board): compiled to an object and
+    // header, without writing (and downloading for) its CMake project
+    auto buildDesktop = [&](const std::string &label,
+                            const std::vector<std::string> &features) {
+      std::filesystem::path tempDir =
+          std::filesystem::temp_directory_path(ec) / ("stride_example_" + label);
+      std::filesystem::remove_all(tempDir, ec);
+      std::filesystem::create_directories(tempDir, ec);
+      strd::BoardBuildOptions dopts;
+      dopts.inputFile = program.string();
+      dopts.outputFile = (tempDir / (name + ".o")).string();
+      dopts.strideRoot = strideRoot;
+      dopts.featureToggles = features;
+      dopts.noProject = true;
+      std::ostringstream desktopOut;
+      std::ostringstream desktopErr;
+      EXPECT_TRUE(strd::buildDesktopTarget(dopts, desktopOut, desktopErr))
+          << label << ": " << desktopErr.str();
+      EXPECT_TRUE(std::filesystem::exists(tempDir / (name + ".o"))) << label;
+      std::filesystem::remove_all(tempDir, ec);
+      ++built;
+    };
+
     std::ifstream programIn(program);
     std::string source((std::istreambuf_iterator<char>(programIn)),
                        std::istreambuf_iterator<char>());
@@ -703,8 +726,11 @@ TEST_F(StridecDriverTest, ExamplesBuild) {
         inspectOpts.featureToggles = {"Board::" + variant};
         strd::BoardSpec spec;
         std::string specErr;
-        ASSERT_TRUE(strd::inspectProgramBoard(inspectOpts, spec, specErr))
-            << name << "_" << variant << ": " << specErr;
+        if (!strd::inspectProgramBoard(inspectOpts, spec, specErr)) {
+          // A variant without a board, such as Desktop
+          buildDesktop(name + "_" + variant, {"Board::" + variant});
+          continue;
+        }
         if (spec.platformName == "AVR") {
           if (hasAvr) {
             build(program, name + "_" + variant, {"Board::" + variant}, ".hex");
@@ -718,8 +744,6 @@ TEST_F(StridecDriverTest, ExamplesBuild) {
       continue;
     }
 
-    // A desktop example (use Desktop, no board): compiled to an object and
-    // header, without writing (and downloading for) its CMake project
     {
       strd::BoardBuildOptions inspectOpts;
       inspectOpts.inputFile = program.string();
@@ -727,23 +751,7 @@ TEST_F(StridecDriverTest, ExamplesBuild) {
       strd::BoardSpec spec;
       std::string specErr;
       if (!strd::inspectProgramBoard(inspectOpts, spec, specErr)) {
-        std::filesystem::path tempDir =
-            std::filesystem::temp_directory_path(ec) /
-            ("stride_example_" + name);
-        std::filesystem::remove_all(tempDir, ec);
-        std::filesystem::create_directories(tempDir, ec);
-        strd::BoardBuildOptions dopts;
-        dopts.inputFile = program.string();
-        dopts.outputFile = (tempDir / (name + ".o")).string();
-        dopts.strideRoot = strideRoot;
-        dopts.noProject = true;
-        std::ostringstream desktopOut;
-        std::ostringstream desktopErr;
-        EXPECT_TRUE(strd::buildDesktopTarget(dopts, desktopOut, desktopErr))
-            << name << ": " << desktopErr.str();
-        EXPECT_TRUE(std::filesystem::exists(tempDir / (name + ".o"))) << name;
-        std::filesystem::remove_all(tempDir, ec);
-        ++built;
+        buildDesktop(name, {});
         continue;
       }
     }
