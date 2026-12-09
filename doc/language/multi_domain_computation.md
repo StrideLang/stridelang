@@ -286,7 +286,7 @@ connection _PCToPicoUart {
 | `PlatformLoopDomain` | Runs again as soon as it finishes, like Arduino `loop()`. `Sleep` suspends only this domain. | `AvrLoopDomain` | `DesktopLoopDomain` |
 | `PlatformTimerDomain` | Runs periodically from a timer at `PlatformTimerRate` | `AvrTickDomain` | `DesktopTimerDomain` |
 | `PlatformTimerRate` | The timer's rate in Hz | `1000` | `1000` |
-| `PlatformAudioDomain` | Runs once per audio sample at `PlatformAudioRate` | — | `DesktopAudioDomain` |
+| `PlatformAudioDomain` | Runs once per audio sample at `PlatformAudioRate` | — | `DesktopAudioDomain` (inside `DesktopAudioBlockDomain`, once per frame of each block) |
 
 `RootDomain` already means "runs once at startup" everywhere and needs no alias. A `domain:`, `parentDomain:` or `Sleep(domain:)` naming an alias is replaced by the domain it stands for before anything else is resolved.
 
