@@ -6,6 +6,7 @@
 #include "stride/parser/declarationnode.h"
 #include "stride/stridegen/hardwareresolver.hpp"
 #include "stride/utils/astfunctions.h"
+#include "stridec/board_builder.hpp"
 #include "stridec/command_flasher.hpp"
 
 #include <filesystem>
@@ -174,4 +175,17 @@ hardwareBoard TestFlashBoard {
   const std::vector<std::string> expected = {"--chip", "esp32", "--baud",
                                              "921600"};
   EXPECT_EQ(args, expected);
+}
+
+// What avrdude writes for `-U lfuse:r:<file>:h`, read back before an AVR is
+// flashed with a programmer that reads fuses (readsFuses: on).
+TEST(AvrdudeFuses, ReadsTheHexFormat) {
+  EXPECT_EQ(parseAvrdudeFuseRead("0xff\n"), std::optional<uint8_t>(0xFF));
+  EXPECT_EQ(parseAvrdudeFuseRead("0xE2\r\n"), std::optional<uint8_t>(0xE2));
+  EXPECT_EQ(parseAvrdudeFuseRead("  0x7 "), std::optional<uint8_t>(0x07));
+  EXPECT_EQ(parseAvrdudeFuseRead(""), std::nullopt);
+  EXPECT_EQ(parseAvrdudeFuseRead("ff"), std::nullopt);
+  EXPECT_EQ(parseAvrdudeFuseRead("0x"), std::nullopt);
+  EXPECT_EQ(parseAvrdudeFuseRead("0x1ff"), std::nullopt);
+  EXPECT_EQ(parseAvrdudeFuseRead("0xfg"), std::nullopt);
 }

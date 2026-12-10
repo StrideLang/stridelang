@@ -131,6 +131,10 @@ bool uploadFirmwareWithRunner(const ResolvedHardware &hw,
                               std::ostream &out = std::cout,
                               std::ostream &err = std::cerr);
 
+// A fuse byte avrdude wrote with `-U <fuse>:r:<file>:h` ("0xff"), from the
+// file's text. nullopt when it isn't one.
+std::optional<uint8_t> parseAvrdudeFuseRead(const std::string &text);
+
 // The runner `stride flash` uses: --upload-method, else with --probe the
 // first `flashers` entry that uses a debug probe, else the board's
 // `defaultFlasher` (or its first entry). Runner names: openocd, probe-rs,

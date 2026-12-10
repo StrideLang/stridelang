@@ -4,6 +4,7 @@
 
 #include "stride/parser/ast.h"
 #include "stride/utils/featureresolver.h"
+#include "stride/stridegen/clocktree.hpp"
 #include "stride/stridegen/hardwareresolver.hpp"
 #include "stride/stridegen/toolmanager.hpp"
 #include "stride/stridejit/strideenvironment.hpp"
@@ -18,6 +19,7 @@
 #include <thread>
 #include <csignal>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -774,6 +776,39 @@ Flasher flasherOf(const ResolvedHardware &hw, const std::string &kind) {
 
 } // namespace
 
+std::optional<uint8_t> parseAvrdudeFuseRead(const std::string &text) {
+  // avrdude's "h" format: "0xff", one value per line.
+  size_t start = text.find_first_not_of(" \t\r\n");
+  if (start == std::string::npos) {
+    return std::nullopt;
+  }
+  size_t end = text.find_first_of(" \t\r\n,", start);
+  std::string word = text.substr(start, end == std::string::npos
+                                            ? std::string::npos
+                                            : end - start);
+  if (word.size() < 3 || word[0] != '0' || (word[1] != 'x' && word[1] != 'X')) {
+    return std::nullopt;
+  }
+  unsigned value = 0;
+  for (size_t i = 2; i < word.size(); ++i) {
+    const char c = word[i];
+    int digit = std::isdigit(static_cast<unsigned char>(c))
+                    ? c - '0'
+                    : (std::tolower(static_cast<unsigned char>(c)) >= 'a' &&
+                       std::tolower(static_cast<unsigned char>(c)) <= 'f')
+                          ? std::tolower(static_cast<unsigned char>(c)) - 'a' + 10
+                          : -1;
+    if (digit < 0) {
+      return std::nullopt;
+    }
+    value = value * 16 + unsigned(digit);
+    if (value > 0xFF) {
+      return std::nullopt;
+    }
+  }
+  return uint8_t(value);
+}
+
 std::string resolveFlashMethod(const ResolvedHardware &hw,
                                const BoardBuildOptions &opts) {
   if (!opts.uploadMethod.empty()) {
@@ -932,27 +967,74 @@ bool uploadFirmwareWithRunner(const ResolvedHardware &hw,
     if (!resolvePort(port)) {
       return false;
     }
-    const std::string programmer =
-        flasherOf(hw, "avrdude").string("programmer", "arduino");
-    const int64_t baud =
-        flasherOf(hw, "avrdude").integer("baud").value_or(115200);
+    const Flasher avr = flasherOf(hw, "avrdude");
+    const std::string programmer = avr.string("programmer", "arduino");
+    const int64_t baud = avr.integer("baud").value_or(115200);
 
-    std::vector<std::string> uploadArgs;
+    std::vector<std::string> baseArgs;
     std::filesystem::path confPath =
         std::filesystem::path(avrdude).parent_path().parent_path() / "etc" /
         "avrdude.conf";
     if (std::filesystem::exists(confPath)) {
-      uploadArgs.push_back("-C");
-      uploadArgs.push_back(confPath.string());
+      baseArgs.push_back("-C");
+      baseArgs.push_back(confPath.string());
     }
-    uploadArgs.push_back("-p");
-    uploadArgs.push_back(cpu);
-    uploadArgs.push_back("-c");
-    uploadArgs.push_back(programmer);
-    uploadArgs.push_back("-b");
-    uploadArgs.push_back(std::to_string(baud));
-    uploadArgs.push_back("-P");
-    uploadArgs.push_back(port);
+    baseArgs.push_back("-p");
+    baseArgs.push_back(cpu);
+    baseArgs.push_back("-c");
+    baseArgs.push_back(programmer);
+    baseArgs.push_back("-b");
+    baseArgs.push_back(std::to_string(baud));
+    baseArgs.push_back("-P");
+    baseArgs.push_back(port);
+
+    // The fuses that pick the clock (CKSEL), read and checked before the
+    // program built for the clock tree's settings is written. Only where the
+    // programmer reads them: a bootloader such as optiboot answers every
+    // fuse read with 0. Fuses are never written.
+    if (avr.flag("readsFuses", false) && hasClockTree(hw)) {
+      const ClockTreeResult tree = evaluateClockTree(hw);
+      if (!tree.ok) {
+        err << "stride: error: " << tree.error << "\n";
+        return false;
+      }
+      for (const ClockFuse &fuse : clockFuses(hw)) {
+        const std::filesystem::path readPath =
+            hexPath.parent_path() / ("stride_" + fuse.fuse + ".txt");
+        std::error_code ec;
+        std::filesystem::remove(readPath, ec);
+        std::vector<std::string> readArgs = baseArgs;
+        readArgs.push_back("-U");
+        readArgs.push_back(fuse.fuse + ":r:" + readPath.string() + ":h");
+        std::optional<uint8_t> value;
+        if (runRunnerSubprocess(avrdude, readArgs, opts.verbose, out) == 0) {
+          std::ifstream in(readPath);
+          std::string text((std::istreambuf_iterator<char>(in)),
+                           std::istreambuf_iterator<char>());
+          value = parseAvrdudeFuseRead(text);
+        }
+        std::filesystem::remove(readPath, ec);
+        if (!value) {
+          err << "stride: error: couldn't read " << fuse.fuse << " from "
+              << hw.name() << " with avrdude (programmer " << programmer
+              << "), which its flasher says it can (readsFuses: on)\n";
+          return false;
+        }
+        const std::string mismatch = checkClockFuse(hw, tree, fuse, *value);
+        if (!mismatch.empty()) {
+          err << "stride: error: " << mismatch << "\n";
+          return false;
+        }
+        if (opts.verbose) {
+          char text[8];
+          std::snprintf(text, sizeof(text), "0x%02X", unsigned(*value));
+          out << "Fuses: " << fuse.fuse << " " << text << " runs " << fuse.mux
+              << " as the program expects\n";
+        }
+      }
+    }
+
+    std::vector<std::string> uploadArgs = baseArgs;
     uploadArgs.push_back("-D");
     uploadArgs.push_back("-U");
     uploadArgs.push_back("flash:w:" + hexPath.string() + ":i");
