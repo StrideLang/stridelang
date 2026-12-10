@@ -839,7 +839,9 @@ int runStridec(const std::vector<std::string> &args, std::ostream &out,
         if (warning.columnNumber > 0) {
           err << ":" << warning.columnNumber;
         }
-        err << ": warning: " << warning.getMessage() << " [-Worder]\n";
+        err << (warning.severity == strd::LangError::Info ? ": note: "
+                                                           : ": warning: ")
+            << warning.getMessage() << " [-Worder]\n";
       }
     }
   }

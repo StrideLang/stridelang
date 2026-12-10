@@ -97,6 +97,44 @@ In Stride domains, processing occurs across discrete clock ticks (or audio/DSP s
 > **Execution Separation:**
 > `onEntry` executes in the **same tick** that a transition fires to establish immediate post-transition invariants. Continuous signal processing in `onProcess` begins on the **subsequent tick**, preventing double-sample calculations within a single time slice.
 
+### 4.1 What each phase sees
+
+These follow from the order above:
+
+- **A guard sees what the domain's streams and `updateGuard` wrote this tick.** What `onProcess` writes, a guard sees on the next tick, because guards run first. Compute a value a guard needs in `updateGuard`.
+- **A parent's `updateGuard` runs before its children's.** A child's `updateGuard` sees what its parent's wrote this tick. A parent's `updateGuard` that reads what a child's writes sees the previous tick's value.
+- **What `onTransition` and `onEntry` write, a guard sees on the next tick at the earliest.** No guard is checked after a transition fires in the same tick. A `triggerOnGuard` transition out of the new state fires a tick after the state is entered at the earliest.
+- **When two transitions of one state can fire by themselves in the same tick, the first one listed wins.** A host request names one transition, so it is not affected.
+
+### 4.2 Reactions, triggers and triggered domains
+
+The order of a domain's tick, as stridejit compiles it into the domain's process function (`MultiDomainTest.ReactiveOrderOfATick`, with `ParentTickedReactiveTriggerSubdomains` and `PreAndPostSubdomainsOrdering`, pins it):
+
+1. The domain's `tickFunction`, if it has one.
+2. Its `preSubdomains`, in the order listed.
+3. Its streams, in their order. A reaction started by a switch or trigger (`Go >> Record();`) runs at its stream's place, when the switch is on: it sees what the streams above it wrote this tick, and the streams below it see what it writes. A subdomain called in a stream runs at that stream's place too.
+4. Its state machines (section 4 above).
+5. Its `postSubdomains`, in the order listed.
+6. The other subdomains it ticks (`parentDomain:` with a `trigger:` or a rate), in the order they are declared. A triggered one runs when its trigger is on. They see this tick's values from the parent's streams and state machines.
+7. Every trigger of the domain is turned off.
+
+So a trigger is on from the stream that turns it on until the end of its domain's tick:
+
+- A stream that writes `on` into a trigger turns it on for the rest of the tick; writing `off` leaves it as it is. (It also resets the entities whose `reset:` names it.)
+- A reaction or stream below the one that turns the trigger on sees it on. One above never does, because the trigger is off again by the next tick. With a switch instead of a trigger, the one above sees it on the next tick.
+- A subdomain triggered by it runs in the same tick, after the parent's streams and state machines. One listed in `preSubdomains` runs before the streams, so it only sees a trigger the host turned on before the tick.
+- Several subdomains started in the same tick run in the order above, each seeing what the ones before it wrote.
+
+### 4.3 Warnings
+
+`stride compile --warn-order` reports, besides the stream order warnings of `../compiler/stream-order-plan.md`:
+
+- a stream that reads a trigger a stream below it turns on (it never sees it on);
+- `onProcess` writing what a guard reads, when no `updateGuard` of the active states computes it;
+- a parent's `updateGuard` reading what a child's `updateGuard` writes;
+- `onTransition` or `onEntry` writing what the guard of a `triggerOnGuard` transition of the new state reads, when no `updateGuard` computes it;
+- a note for two transitions out of one state with the same guard when the first is `triggerOnGuard`: the second never fires while the guard holds. Moves the host chooses between, such as accept and decline, are requested one at a time, so they are not reported.
+
 ---
 
 ## 5. Hierarchical, Parallel, and History Formalizations

@@ -1,8 +1,8 @@
 # Stream order: plan
 
-Status: plan, 2026-12-02. Steps 1–3 are done, step 4's warnings within a
-container exist behind `--warn-order`, and step 5's order is documented
-(2026-12-10, see Progress). Step 5's warnings and steps 6 and 7 are not.
+Status: plan, 2026-12-02. Steps 1–3 and 5 are done, and step 4's warnings
+within a container exist behind `--warn-order` (2026-12-10, see Progress).
+Step 4's remaining items and steps 6 and 7 are not.
 
 This plan has two goals:
 
@@ -275,4 +275,45 @@ until the library is clean, then make them the default.
   ancestors'), and either `onExit`/`onTransition`/`updateGuard`/`onEntry`
   or `onProcess`. Only the active state's `onProcess` runs: a parent's
   does not while a child is active, which the doc used to call
-  "Top-Down". Not done: reactions, event domains, and the warnings.
+  "Top-Down".
+- **Step 5, reactions and triggered domains** (2026-12-10).
+  `state_machines.md` 4.2 gives a domain tick's order as stridejit
+  compiles it, pinned by `MultiDomainTest.ReactiveOrderOfATick`: a
+  reaction runs at its stream's place; subdomains a domain ticks run after
+  its streams and state machines, in declaration order, and see this
+  tick's values; the domain's triggers are turned off last, so a trigger
+  is on from the stream that sets it to the end of the tick. Pinning it
+  found a bug: a stream writing into a trigger (`[Step, 3] >> Equal() >>
+  Fire;`) only reset the entities whose `reset:` names it and never turned
+  the trigger on. It now does.
+- **Step 5, warnings** (2026-12-10). `--warn-order` also reports, with
+  tests `Resolver.StreamOrderReactionWarnings` and
+  `Resolver.StreamOrderStateMachineWarnings`:
+  - a stream reading a trigger that a stream below turns on (it never
+    sees it on), instead of the previous-tick warning;
+  - what a called reaction or module reads and writes, so a reaction that
+    reads what a later stream writes gets the previous-tick warning;
+  - `onProcess` writing what a guard reads, unless an `updateGuard` of the
+    active states computes it;
+  - a parent's `updateGuard` reading what a child's writes. The reverse
+    can't happen: the parent's always runs first;
+  - `onTransition` or `onEntry` writing what the guard of a
+    `triggerOnGuard` transition of the new state reads, unless an
+    `updateGuard` computes it;
+  - a note for two transitions with the same guard where the first is
+    `triggerOnGuard`. Guards that overlap without being the same are not
+    looked at: telling them apart needs knowing what the guards compute.
+
+  The state hooks have no reads and writes from the analyzer, so these are
+  worked out from the text, with a module's own streams for a call. The
+  analyzer lists the index of a written element (`X >> Flags[I]`) with
+  the writes; the warnings now read it as a read, which removed 35 false
+  previous-tick warnings in Hearthlands.
+
+  Results: the corpus is unchanged (49, none of the new kinds). The
+  boardgame games (the 9 in `libgame/games`, the 8 in its folders and the
+  4 tutorial steps, through `stride compile -I libgame/games`; all 21
+  compile) give no state machine or
+  trigger warnings. What is left are previous-tick reads of step 4: 25 in
+  hex's flood fill and 1 in Hearthlands (`RaidersHex`, read before it is
+  moved), all deliberate.
