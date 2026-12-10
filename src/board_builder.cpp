@@ -2294,6 +2294,15 @@ bool buildBoardFirmware(const BoardBuildOptions &opts, std::ostream &out,
   for (const auto &warning : core.warnings) {
     err << "stride: warning: " << warning << "\n";
   }
+  // With clockRequests the build chose the settings: show them, in the form
+  // a board or rig writes them, so they can be fixed there.
+  if (opts.verbose && hasClockTree(*hw)) {
+    if (const ClockTreeResult tree = evaluateClockTree(*hw); tree.solved) {
+      out << "stride: the clock settings chosen for " << hw->name()
+          << "'s clockRequests:\n"
+          << clockSettingsText(tree) << "\n";
+    }
+  }
   // The console's clock against its peripheral's needs at the board's baud
   // rate, on every platform: the needs are data (clockNeed { per: "baud" }).
   if (const std::string console = hw->recordString("console", "peripheral", "");
