@@ -7,7 +7,9 @@
 #include "stride/utils/astquery.h"
 #include "stride/utils/featureresolver.h"
 #include "stride/stridegen/componentregistry.hpp"
+#include "stride/stridegen/componentintegrity.hpp"
 #include "stride/stridegen/hardwareresolver.hpp"
+#include "stride/stridegen/registercheck.hpp"
 #include "stride/stridegen/stridesystem.hpp"
 #include "stride/stridegen/toolmanager.hpp"
 #include "stride/stridejit/strideenvironment.hpp"
@@ -2925,6 +2927,199 @@ int runBoardBuild(const std::vector<std::string> &args,
     return runBoardMonitor(opts, out, err);
   }
   return 0;
+}
+
+// The device's vendor file in <strideroot>/local/vendor/, downloaded with
+// curl when it is missing, and checked against its sha256. Empty on failure,
+// with `error` saying why.
+static std::string vendorFilePath(const VendorFile &vendor,
+                                  const std::string &strideRoot,
+                                  std::ostream &out, std::string &error) {
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::path(strideRoot) / "local" / "vendor";
+  const fs::path dest = dir / vendor.file;
+  std::error_code ec;
+  bool downloaded = false;
+  if (!fs::exists(dest, ec)) {
+    if (vendor.url.empty()) {
+      error = dest.generic_string() + " is missing, and registerDescription gives no "
+                              "url to download it from";
+      return {};
+    }
+    const std::string curl = findInPath("curl");
+    if (curl.empty()) {
+      error = "curl is needed to download " + vendor.url + " into " +
+              dest.generic_string();
+      return {};
+    }
+    fs::create_directories(dir, ec);
+    fs::path partial = dest;
+    partial += ".partial";
+    out << "Downloading " << vendor.file << " from " << vendor.url << "\n";
+    out.flush();
+    std::ostringstream log;
+    if (runSubprocess(curl, {"-fsSL", "-L", vendor.url, "-o", partial.string()},
+                      false, log) != 0) {
+      fs::remove(partial, ec);
+      error = "could not download " + vendor.url;
+      return {};
+    }
+    fs::rename(partial, dest, ec);
+    if (ec) {
+      fs::remove(partial, ec);
+      error = "could not write " + dest.generic_string();
+      return {};
+    }
+    downloaded = true;
+  }
+  if (!vendor.sha256.empty()) {
+    std::string digest, why;
+    if (!sha256File(dest.string(), digest, why)) {
+      error = why;
+      return {};
+    }
+    if (digest != vendor.sha256 && downloaded) {
+      fs::remove(dest, ec);
+      error = vendor.url + " has sha256 " + digest + ", not " +
+              vendor.sha256 + " as registerDescription says";
+      return {};
+    }
+    if (digest != vendor.sha256) {
+      error = dest.generic_string() + " has sha256 " + digest + ", not " +
+              vendor.sha256 +
+              " as registerDescription says: delete it to download it again";
+      return {};
+    }
+  }
+  return dest.generic_string();
+}
+
+int runCheckRegistersCommand(const std::vector<std::string> &args,
+                             const std::string &strideRoot, std::ostream &out,
+                             std::ostream &err) {
+  namespace fs = std::filesystem;
+  std::vector<std::string> names;
+  std::string file;
+  std::string root = strideRoot;
+  bool list = false;
+  for (size_t i = 0; i < args.size(); ++i) {
+    const std::string &arg = args[i];
+    if (arg == "-h" || arg == "--help") {
+      out << "Usage: stride check-registers [--list] [--file <svd|atdf>] "
+             "[<Device|Board>...]\n\n"
+          << "Compares the register fields of each device's clocks (its\n"
+          << "clockTree, clockSequence and clock gates) with the vendor's\n"
+          << "register description, named by the device's "
+             "registerDescription\n"
+          << "and downloaded into <STRIDEROOT>/local/vendor/. Without names,\n"
+          << "checks every device that names one.\n\n"
+          << "  --list         also list the fields that agree\n"
+          << "  --file <path>  compare with this SVD or ATDF file instead\n";
+      return 0;
+    } else if (arg == "--list") {
+      list = true;
+    } else if (arg == "--file" && i + 1 < args.size()) {
+      file = args[++i];
+    } else if (arg.rfind("--file=", 0) == 0) {
+      file = arg.substr(7);
+    } else if (arg.rfind("--strideroot=", 0) == 0) {
+      root = arg.substr(13);
+    } else if (!arg.empty() && arg[0] == '-') {
+      err << "stride: error: unknown option '" << arg
+          << "' for 'stride check-registers'\n";
+      return 1;
+    } else {
+      names.push_back(arg);
+    }
+  }
+  HardwareResolver resolver(root);
+  if (names.empty()) {
+    std::set<std::string> seen;
+    for (const auto &group : resolver.libraryFolders("")) {
+      for (const auto &folder : group) {
+        const fs::path dir = fs::path(folder) / "devices";
+        std::error_code ec;
+        if (!fs::is_directory(dir, ec)) {
+          continue;
+        }
+        for (const auto &entry : fs::directory_iterator(dir, ec)) {
+          if (entry.path().extension() != ".stride") {
+            continue;
+          }
+          const std::string name = entry.path().stem().string();
+          auto hw = resolver.resolve("", name);
+          if (hw && registerDescriptionFile(*hw) && seen.insert(name).second) {
+            names.push_back(name);
+          }
+        }
+      }
+    }
+    std::sort(names.begin(), names.end());
+    if (names.empty()) {
+      err << "stride: error: no device in " << root
+          << " names a registerDescription\n";
+      return 1;
+    }
+  }
+  int disagreements = 0;
+  int failures = 0;
+  for (const auto &name : names) {
+    std::string error;
+    auto hw = resolver.resolve("", name, &error);
+    if (!hw) {
+      err << "stride: error: " << (error.empty() ? name + ": not found" : error)
+          << "\n";
+      ++failures;
+      continue;
+    }
+    std::string path = file;
+    std::vector<VendorErratum> errata;
+    if (path.empty()) {
+      auto vendor = registerDescriptionFile(*hw);
+      if (!vendor) {
+        err << "stride: error: " << name
+            << " names no registerDescription; give --file\n";
+        ++failures;
+        continue;
+      }
+      errata = vendor->errata;
+      path = vendorFilePath(*vendor, root, out, error);
+      if (path.empty()) {
+        err << "stride: error: " << name << ": " << error << "\n";
+        ++failures;
+        continue;
+      }
+    }
+    auto description = readRegisterDescription(path, &error);
+    if (!description) {
+      err << "stride: error: " << error << "\n";
+      ++failures;
+      continue;
+    }
+    const auto checks =
+        checkRegisterFields(clockRegisterFields(*hw), *description, errata);
+    int bad = 0;
+    for (const auto &check : checks) {
+      bad += check.problem.empty() ? 0 : 1;
+    }
+    disagreements += bad;
+    out << name << ": " << checks.size() << " clock register fields against "
+        << fs::path(path).filename().string() << " (" << description->format
+        << ", " << description->device << "): "
+        << (bad == 0 ? std::string("all agree")
+                     : std::to_string(bad) + " disagree")
+        << "\n";
+    for (const auto &check : checks) {
+      if (!check.problem.empty()) {
+        out << "  " << check.problem << "\n";
+      } else if (list) {
+        out << "  ok: " << check.use.what << ", "
+            << describeRegisterField(check.use) << ": " << check.vendor
+            << "\n";
+      }
+    }
+  }
+  return disagreements + failures == 0 ? 0 : 1;
 }
 
 } // namespace strd

@@ -196,4 +196,12 @@ int runDebugConfigCommand(const std::vector<std::string> &args,
                           std::ostream &out = std::cout,
                           std::ostream &err = std::cerr);
 
+// Implements 'stride check-registers [--list] [--file <svd>] [<Device|Board>...]':
+// compares each device's clock register fields with its vendor's register
+// description (doc/clocking.md).
+int runCheckRegistersCommand(const std::vector<std::string> &args,
+                             const std::string &strideRoot,
+                             std::ostream &out = std::cout,
+                             std::ostream &err = std::cerr);
+
 } // namespace strd
