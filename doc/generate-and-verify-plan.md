@@ -425,9 +425,6 @@ tests 136/136. No example changed result.
   some frameworks provide (`__I2cWriteByte`, ...) or none yet (the
   console, MIDI, OSC and serial modules, `__DebugPrint`, `__ExitDomain`).
   Any other error fails it. 84 of the 99 files validate with no error.
-- **`BenchmarkASTCacheVsParse` looks up the cache under the environment's
-  tag.** Since the tag says whether the tree was validated, the test's
-  fixed `prepared_JIT` found nothing.
 - **`-O0` in CI.** The superproject's CI runs the library tests a second
   time at `-O0` without the cache.
 - **Prototypes for String, status and list functions.** The generated
