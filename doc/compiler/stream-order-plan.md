@@ -1,7 +1,8 @@
 # Stream order: plan
 
-Status: plan, 2026-12-02. Steps 2 and 3 and the tests of step 1 are done
-(2026-12-09, see Progress); the order dump and steps 4–7 are not.
+Status: plan, 2026-12-02. Steps 1–3 are done, step 4's warnings within a
+container exist behind `--warn-order`, and step 5's order is documented
+(2026-12-10, see Progress). Step 5's warnings and steps 6 and 7 are not.
 
 This plan has two goals:
 
@@ -228,8 +229,16 @@ until the library is clean, then make them the default.
   with effects ran out of text order. stridejit's
   `ReadAboveWriteSeesPreviousTick` checks the values: `B + X >> C` above
   `5.0 >> X` gives 1 on the first tick and 6 on the second.
-  Not done: the `--show-order` dump, and a test of a parent's and its
-  child's `updateGuard`.
+  stridejit's `UpdateGuardParentBeforeChild` and
+  `UpdateGuardOnTransitionEntry` cover a parent's and its child's
+  `updateGuard`.
+- **Step 1, dump** (2026-12-10). `stride compile --show-order` prints, for
+  each module and domain with streams in the program's file, the streams
+  in run order with their lines, reads and writes, and marks a stream that
+  runs at another place than it is written (`[written 3rd]`). The code is
+  `strd::StreamOrder::report` in stridegen, so the JIT environment
+  (`StrideEnvironment::trees()`), libgamedoc and Whitebox can show the
+  same.
 - **Step 2.** `analyzeContainerStreamDependencies` adds the
   write-after-read edge and no longer skips persistent entities. The cycle
   fallback is an assertion: every edge points forward.
@@ -239,3 +248,31 @@ until the library is clean, then make them the default.
   calls inside it. Two streams with an effect in common keep their text
   order. A call that returns values and declares no resources is treated
   as a computation, so it can still move.
+- **Step 4, within a container** (2026-12-10). `stride compile
+  --warn-order` reports two warnings (`strd::StreamOrder::warnings`,
+  tests `Resolver.StreamOrderWarnings`):
+  - *Previous-tick read:* a stream reads `X`, no stream above writes it,
+    and a stream below does. Not reported when that writer reads `X` too
+    (`Count + 1 >> Count`): reading before the update is the usual idiom.
+  - *Several writers:* a stream overwrites a value that no stream read
+    since the earlier write. Writes to different elements (`A[0]`,
+    `A[1]`) don't collide, and the copies a broadcast (`X[0:3]`) expands
+    into are not compared.
+
+  Across the corpus (311 files: stridejit's fixtures and the strideroot
+  library; 257 compile) the first rules gave 213 warnings; the rules above
+  give 49. The 4 several-writer warnings are in fixtures that write twice
+  on purpose. Of the 45 previous-tick reads, the library's (39, in
+  Halfband, Goertzel, PeakDetector, ControlPrelude, Pid, Cic, Section,
+  Kalman, ...) are all deliberate one-sample delays (`X1`, `Prev`, `S1`,
+  a first-sample flag). So the warnings can't become the default until a
+  deliberate previous-tick read has a spelling (open question below).
+  Not done: the warning across containers.
+- **Step 5, the order** (2026-12-10). `state_machines.md` sections 2 and 4
+  state the order stridejit runs, pinned by
+  `JITStateMachineTest.PhaseOrderOfATick`: the domain's streams first,
+  then `updateGuard` top-down, transitions (the active state's before its
+  ancestors'), and either `onExit`/`onTransition`/`updateGuard`/`onEntry`
+  or `onProcess`. Only the active state's `onProcess` runs: a parent's
+  does not while a child is active, which the doc used to call
+  "Top-Down". Not done: reactions, event domains, and the warnings.

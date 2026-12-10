@@ -3,6 +3,7 @@
 #include "stridec/board_builder.hpp"
 
 #include "stride/stridegen/hardwareresolver.hpp"
+#include "stride/stridegen/streamorder.hpp"
 #include "stride/utils/astfunctions.h"
 
 #include <cstdlib>
@@ -69,6 +70,8 @@ void printHelp(std::ostream &os, const char *progName) {
      << "  -femit-all-functions, --emit-all-functions, --compile-functions\n"
      << "                                       Force code generation for all root-level functions\n"
      << "  --emit-domain-state                  Emit __stride_<Domain>_state global buffers in object output\n"
+     << "  --show-order                         Print each module's and domain's streams in the order they run\n"
+     << "  --warn-order                         Warn about reads of the previous tick's value and entities written twice\n"
      << "  -O0, -O1, -O2, -O3, -Os, -Oz         Optimization level\n"
      << "  -g, -g2, -g3                         Generate full DWARF debug information\n"
      << "  -gline-tables-only, -g1              Generate line table debug information only\n"
@@ -151,6 +154,12 @@ bool parseCommandLine(const std::vector<std::string> &args, StridecOptions &opts
       continue;
     } else if (arg == "--emit-domain-state") {
       opts.emitDomainState = true;
+      continue;
+    } else if (arg == "--show-order") {
+      opts.showOrder = true;
+      continue;
+    } else if (arg == "--warn-order") {
+      opts.warnOrder = true;
       continue;
     } else if (arg == "--upload" || arg == "--flash" || arg == "-P" ||
                arg == "--port" || arg.rfind("--port=", 0) == 0) {
@@ -816,6 +825,23 @@ int runStridec(const std::vector<std::string> &args, std::ostream &out,
   }
   if (opts.emitDomainState) {
     env.emitDomainStateBuffers();
+  }
+  if (opts.showOrder) {
+    for (const auto &tree : env.trees()) {
+      out << strd::StreamOrder::report(tree);
+    }
+  }
+  if (opts.warnOrder) {
+    // file:line:column: warning: ... is the format editors parse
+    for (const auto &tree : env.trees()) {
+      for (const auto &warning : strd::StreamOrder::warnings(tree)) {
+        err << warning.filename << ":" << warning.lineNumber;
+        if (warning.columnNumber > 0) {
+          err << ":" << warning.columnNumber;
+        }
+        err << ": warning: " << warning.getMessage() << " [-Worder]\n";
+      }
+    }
   }
 
   if (opts.reportConversions) {

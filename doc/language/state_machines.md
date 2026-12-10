@@ -20,12 +20,13 @@ state SystemController {
 
 ## 2. State Lifecycle Hooks
 
-Every state can define three lifecycle stream hooks:
+Every state can define these lifecycle stream hooks:
 
 | Hook | Execution Behavior | Hierarchical Order |
 | :--- | :--- | :--- |
+| **`updateGuard`** | Executed at the start of each tick while the state is active, before any guard is checked, and again when a transition enters the state. It computes the values guards read. | Top-Down (parent before child) |
 | **`onEntry`** | Executed once immediately when the state becomes active. | Top-Down (parent before child) |
-| **`onProcess`**| Executed continuously on each domain tick while the state remains active. | Top-Down |
+| **`onProcess`**| Executed on each domain tick in which the state is active and no transition fires. | The active state only. A parent's `onProcess` does not run while one of its children is active; a parallel state runs its direct children's. |
 | **`onExit`** | Executed once when the state is left due to a transition. | Bottom-Up (child before parent) |
 
 ```stride
@@ -67,25 +68,30 @@ transition {
 
 ## 4. Discrete Tick Semantics & Transition Timing
 
-In Stride domains, processing occurs across discrete clock ticks (or audio/DSP sample boundaries). Within each domain tick, state machines follow a deterministic phase order:
+In Stride domains, processing occurs across discrete clock ticks (or audio/DSP sample boundaries). Within each domain tick, state machines follow a deterministic phase order. The test `JITStateMachineTest.PhaseOrderOfATick` (stridejit) pins it.
 
-1. **Initial Entry Tick (Domain Startup):**
+0. **The domain's streams run first.** The streams declared directly in the domain run, in their order (text order, see `../compiler/stream-order-plan.md`), before the state machine. A value a state writes in its hooks is seen by the domain's streams on the next tick.
+
+1. **Initial Entry (Domain Startup):**
    - The initial state hierarchy's `onEntry` streams execute top-down.
-   - `onProcess` streams of the initial state execute immediately within this initial tick.
+   - The tick then continues as a normal tick (steps 2 and 3 below), so the initial state's `onProcess` runs in this first tick.
 
-2. **Transition Tick (When a Transition Fires):**
-   - Transition guards are evaluated (including inherited ancestor transitions).
-   - If a guard evaluates to true:
+2. **Every tick, before any transition:**
+   - The active state hierarchy's `updateGuard` streams execute top-down.
+   - Transitions are checked: the active state's own first, then its parent's, up to the root. The first one whose guard holds fires.
+   - A transition with `triggerOnGuard: on` fires by itself when its guard holds. Any other transition fires only when the host requests it (`requestTransition`) and its guard holds.
+
+3. **Transition Tick (When a Transition Fires):**
      1. Exiting state `onExit` streams execute bottom-up.
      2. History state variables are saved for composite states with `resumeLastState: on`.
      3. Transition action streams (`onTransition`) execute.
      4. Target state is marked active (resolving initial leaf or restored history sub-states).
-     5. Target state `onEntry` streams execute top-down in the **same tick**.
-     6. The tick completes.
+     5. The target hierarchy's `updateGuard` streams execute top-down.
+     6. Target state `onEntry` streams execute top-down in the **same tick**.
+     7. The tick completes. No `onProcess` runs in this tick.
 
-3. **Steady-State Processing Tick (No Transition):**
-   - Transition guards are checked (none trigger).
-   - `onProcess` streams of the active state(s) execute.
+4. **Steady-State Processing Tick (No Transition):**
+   - `onProcess` streams of the active state execute: the active leaf's, or a parallel state's direct children's. Its ancestors' `onProcess` streams do not run.
 
 > [!NOTE]
 > **Execution Separation:**

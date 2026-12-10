@@ -44,6 +44,8 @@ struct StridecOptions {
   std::string boardName;
   bool compileOnly = false;
   bool emitDomainState = false;
+  // Print each module's and domain's streams in the order they run
+  bool showOrder = false;
   std::vector<std::string> includeDirs;
   std::vector<std::string> libPaths;
   std::vector<std::string> components;
@@ -72,6 +74,9 @@ struct StridecOptions {
   bool emitAllFunctions = false;
   // Print conversions that can lose data or change values as warnings
   bool reportConversions = false;
+  // Warn about streams that are legal but easy to misread
+  // (stream-order-plan.md, step 4)
+  bool warnOrder = false;
   // A String write that can be cut off is an error
   bool strict = false;
   // Run CodeValidator after resolving; --no-validate turns it off
