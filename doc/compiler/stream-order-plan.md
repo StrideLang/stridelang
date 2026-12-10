@@ -1,0 +1,241 @@
+# Stream order: plan
+
+Status: plan, 2026-12-02. Steps 2 and 3 and the tests of step 1 are done
+(2026-12-09, see Progress); the order dump and steps 4–7 are not.
+
+This plan has two goals:
+
+- Streams run in an order that matches what their text says.
+- Where they can't, the compiler warns and points at both lines.
+
+## How order was decided before steps 2 and 3
+
+This section comes from reading the code; step 1's tests confirmed it.
+
+`stridegen/src/passes/connectionanddependencyanalyzer.cpp` orders streams
+and stridejit follows it. `CodeResolver` runs the pass, and its result
+reaches stridejit as each domain's `streamStages` property.
+`analyzeContainerStreamDependencies` does the ordering for each container
+(a module, a reaction, a domain, or the root):
+
+- **What each stream reads and writes.** The first node of a stream and
+  the values of function properties count as reads. Every later node
+  counts as a write.
+- **Edges only point forward.** For two streams `i < j` in text order,
+  there is an edge `i → j` in three cases:
+  - `i` writes something `j` reads, and the entity isn't persistent;
+  - both write the same entity;
+  - either one is a subdomain call.
+- **Ranks.** A stream's rank is the longest path that reaches it. Streams
+  are sorted by rank, and text order breaks ties.
+- **The cycle fallback can't run.** It is meant for cycles, but since
+  every edge points forward, the graph never has one.
+
+As a result:
+
+- **A writer can be moved above an earlier reader.** No edge covers the
+  case where `i` reads `X` and the later `j` writes `X`. So if `i` has the
+  higher rank, `j` runs first, and `i` sees this tick's `X`. The text says
+  it reads the previous tick's.
+
+  ```stride
+  A >> B;          # S0: rank 0
+  [B, X] >> C;     # S1: reads X, rank 1 (depends on S0)
+  Y >> X;          # S2: writes X, rank 0, so it runs before S1
+  ```
+
+- **Calls with only side effects aren't ordered.** A platform call that
+  writes no entity (`[BusId, Address, Reg, Val] >> __I2cWriteReg8();`) has
+  no writes. Two device calls are ordered only by rank and text, so a
+  stream that depends on something can end up after one that doesn't.
+- **Persistent entities skip the read-after-write edge.** Whether that is
+  meant to give previous-tick reads needs to be confirmed.
+
+State machines have their own phase order (`../language/state_machines.md`
+section 4):
+
+1. Guards are evaluated.
+2. `onExit` runs, bottom-up.
+3. `onTransition` runs.
+4. `onEntry` runs, top-down, in the same tick.
+
+`onProcess` starts on the next tick. `updateGuard` runs before the guards
+are evaluated. The code is the source of truth for three things the
+document doesn't settle:
+
+- the order of a parent's and its child's `updateGuard`;
+- when reactions run;
+- how event domains are ordered.
+
+## Decision: text order means something
+
+There are two models a dataflow language can choose between:
+
+- **Text order means something** (what Stride does today). A read above
+  the write in the text gets the previous tick's value. A read below it
+  gets this tick's.
+- **Text order doesn't matter.** The writer always runs first, a
+  previous-tick read has to be written explicitly, and a cycle is an
+  error.
+
+**Recommendation: keep the first model.** Existing code depends on it, and
+it is what the text shows. Under it:
+
+- Moving a writer above an earlier reader is a **bug** to fix (step 2), not
+  something to warn about.
+- Once that is fixed, the scheduler can only reorder streams that share no
+  entity and no resource. Those moves don't change any values.
+- What is left to warn about:
+  - side effects (step 3);
+  - reactive phase order (step 5);
+  - stages for different rates and domains (step 6);
+  - patterns that are legal but easy to misread (step 4).
+
+## Steps
+
+### 1. Show the order and pin current behavior
+
+- **Add an order dump.** `stride compile --show-order` (and the same in
+  the JIT environment) prints, for each container, the streams in run
+  order with their source lines, reads, writes and rank. libgamedoc and
+  Whitebox can later show the same thing.
+- **Add a test for each case above**, in stridegen's tests and in a
+  stridejit test that checks values:
+  - the example above;
+  - two side-effect calls in a dependency chain;
+  - a persistent entity;
+  - a parent's and its child's `updateGuard`.
+- **Record what happens now**, including the cases expected to fail.
+
+### 2. Make the scheduler follow the text
+
+- **Add the missing edge.** For `i < j`, add `i → j` when `i` reads
+  something `j` writes. That keeps a read above a write on the previous
+  tick's value.
+- **Remove the dead cycle fallback**, or replace it with an assertion.
+- **Expected effect:** ranks rise in some modules, and stages for
+  different rates may split differently. Compare stage assignment across
+  the corpus before and after. Any change in values that the step-1 tests
+  don't explain needs to be understood before merging.
+
+### 3. Order calls that share a resource
+
+- **Effectful platform modules declare their resource.** A
+  `platformModule` with side effects declares what it acts on: its
+  `device:`/bus parameter, or a named resource (see `Resource.stride`).
+- **Calls on one resource keep text order.** The analyzer treats each
+  call as a write of that resource, so later calls on the same resource
+  depend on earlier ones.
+- **Undeclared effects keep text order too.** If a platform call doesn't
+  say what it touches, its effectful calls stay in text order among
+  themselves. Then a missing declaration can only make the schedule
+  stricter.
+- **This unblocks device setup as streams.** A sequence of setup calls
+  in the one-shot init domain (`RootDomain`) then runs in the order written.
+
+### 4. Warnings for streams that are legal but surprising
+
+These are new diagnostics from a pass that runs after the analyzer,
+reported as warnings with both source locations:
+
+- **Previous-tick read.** A stream reads `X` and a later stream in the
+  same container writes it. The fix is to move the reader below, or to
+  make the delay explicit. That needs a spelling for it, such as
+  `X.previous` or a delay module; decide which.
+- **Several writers.** Two or more streams write the same entity in one
+  container. The last one in text order wins; name the lines.
+- **Different containers.** A stream in a module reads an entity that
+  another container in the same domain writes, and which one runs first
+  isn't set by the text.
+
+Before turning the warnings on, run them across the corpus (about 590
+files) and sort the results. Ship them behind a flag (`--warn-order`)
+until the library is clean, then make them the default.
+
+### 5. Reactive order
+
+- **Document the actual order** in `state_machines.md`, from what
+  stridejit does:
+  - parent and child `updateGuard`;
+  - reactions started by a switch or trigger, relative to the streams that
+    set it;
+  - event domains that fire in the same tick;
+  - `triggerOnGuard`.
+- **Warnings:**
+  - `onTransition` or `onEntry` writes something a guard reads: the guard
+    sees it on the next tick.
+  - `onProcess` writes something a guard reads: guards run first, so they
+    see the previous tick.
+  - A child's `updateGuard` reads something its parent's `updateGuard`
+    writes, and the parent doesn't run first.
+  - A reaction reads something a stream that runs after it in the same
+    tick writes.
+- **Info level:** two transitions out of one state whose guards can be on
+  at the same time. The first in definition order wins, and the text
+  doesn't make that obvious. Report this only when the guards don't rule
+  each other out by construction.
+- **Check games first.** The boardgame games use `updateGuard` heavily
+  (tic-tac-toe's `CheckEnd` in `Turns` feeds `NoWinner` to `Turn_X`).
+  Check them first and add `Tutorials.*`-style scenarios for any case that
+  turns up.
+
+### 6. Different rates and domains
+
+- **What goes wrong.** Streams are put in stages by rate and grouped by
+  domain. A stream at a slower rate can run in a different place than its
+  text position suggests.
+- **What to do.** Warn when a stream reads an entity written at another
+  rate in the same container, and say on which tick it sees the value. The
+  rules come from `multirate_compilation.md`.
+
+### 7. Tools
+
+- **A fix for previous-tick reads.** Offer "move this stream below line N"
+  where the move keeps every other edge. Don't offer a "match the
+  schedule" fix in general: under the text-order model, moving text can
+  change values.
+- **Show it in the editors.** Whitebox and the MCP `explain` tool show the
+  order and the warnings beside the rows they affect.
+
+## Done when
+
+- The scheduler never moves a stream above one it shares an entity or a
+  resource with.
+- Steps 4–6 have tests, and the strideroot library and the boardgame games
+  build without order warnings.
+- `state_machines.md` states the full reactive order.
+
+## Open questions
+
+- **How is a deliberate previous-tick read written?** (`X.previous`, a
+  delay module, ...)
+- **How are warnings silenced** when the code can't be made explicit?
+- **Settled: persistent entities get no exception.** "Persistent" means
+  the entity keeps its value between ticks (it is read before it is
+  written, or written only in part). That says where it is stored, not
+  which tick a read sees, so a read below the write sees this tick's value
+  like any other.
+
+## Progress
+
+- **Step 1, tests** (stridegen `tests/resolver.cpp`, `StreamOrder*`): the
+  run order of a domain's streams for a writer below an earlier reader,
+  independent streams, a persistent entity read below its writer,
+  effectful calls with undeclared effects, calls on one resource and on
+  different ones, and pure calls. Before the fix, four failed as the
+  section above predicts: `Y >> X` ran before the stream above it that
+  reads `X`, a persistent `X[A]` was read before its write, and calls
+  with effects ran out of text order. stridejit's
+  `ReadAboveWriteSeesPreviousTick` checks the values: `B + X >> C` above
+  `5.0 >> X` gives 1 on the first tick and 6 on the second.
+  Not done: the `--show-order` dump, and a test of a parent's and its
+  child's `updateGuard`.
+- **Step 2.** `analyzeContainerStreamDependencies` adds the
+  write-after-read edge and no longer skips persistent entities. The cycle
+  fallback is an assertion: every edge points forward.
+- **Step 3.** A call's effects are the resources its `platformModule`
+  declares (`resources:`), or "undeclared" for one that is not `pure`,
+  returns nothing and declares none. A module call has the effects of the
+  calls inside it. Two streams with an effect in common keep their text
+  order. A call that returns values and declares no resources is treated
+  as a computation, so it can still move.

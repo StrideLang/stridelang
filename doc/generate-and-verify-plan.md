@@ -248,7 +248,7 @@ either moves in or keeps out and checks the boundary.
 
 ## Progress
 
-### Step 1, on `validate-everywhere` branches (not merged)
+### Step 1, on `validate-everywhere` branches (merged piece by piece)
 
 Worktrees `<repo>.worktrees/validate-everywhere` of strideparser,
 strideutils, stridegen, stridejit, strideroot and stridelang, built
@@ -408,22 +408,56 @@ tests 136/136. No example changed result.
   feature, like the other examples; its Desktop variant builds as a
   desktop object.
 
+- **`onTermination:` for loops.** The trigger it names fires once the loop
+  ends (`LoopOnTerminationFiresTrigger`).
+- **Cross-domain list inputs in multidomain modules.** A module stream
+  whose source has no domain of its own (a list such as
+  `[Frequency, 0.5]`) now runs in the domain of the first node after it
+  that has one, so the list is read where its consumer runs
+  (`ModuleListSourceFromAnotherDomain`). `BandLimitedSaw` keeps its
+  explicit domain.
+- **Every library file validates.** `EveryLibraryFileValidates` (stridejit)
+  resolves and validates each file in `library/1.0` (not `tests/`) as a
+  program of its own, so all its declarations are checked. On its own a
+  file can lack only two kinds of names, which the test lists and allows as
+  undeclared: modules of its package (`BiQuad`, `Section`, `Oscillator`,
+  which a program gets with `import Dsp`) and platform modules that only
+  some frameworks provide (`__I2cWriteByte`, ...) or none yet (the
+  console, MIDI, OSC and serial modules, `__DebugPrint`, `__ExitDomain`).
+  Any other error fails it. 84 of the 99 files validate with no error.
+- **`BenchmarkASTCacheVsParse` looks up the cache under the environment's
+  tag.** Since the tag says whether the tree was validated, the test's
+  fixed `prepared_JIT` found nothing.
+- **`-O0` in CI.** The superproject's CI runs the library tests a second
+  time at `-O0` without the cache.
+- **Prototypes for String, status and list functions.** The generated
+  header declares `struct StrideString` and `struct StrideFormatArg`
+  (`STRIDE_C_STRING`, `STRIDE_C_FORMAT_ARG`). The AVR string runtime is
+  compiled with the board header, and Pico's board header now has the
+  prototypes and is included for its string runtime. It found a real bug:
+  on AVR, Int is 16 bits, but the string runtime took and returned
+  `int32_t` (avr-gcc returns a 32-bit value in r22–r25, a 16-bit one in
+  r24–r25, so `Length` and `Find` read the wrong half). The runtime's
+  `stride_int_t` follows `STRIDE_RT_INT_IS_INT16`, which `stride build`
+  sets from the hardware's `types.int`.
+- **No hard-coded names.**
+  - `Sleep`: the module says which domain it suspends
+    (`suspendsDomain: DomainPort`), and the domain says how it sleeps
+    (`sleepModule`). The AVR fallback (`__AvrSleepMs`) is gone.
+  - PIO: operations come from the platformModule's
+    `processing: "llvm::pio <op>"`. The instruction memory size, the
+    state machine number and the scratch registers are resource
+    properties (`instructionMemory`, `pioStateMachine`,
+    `pioScratchRegister`).
+  - Member names the compiler fills in (a port's `rate`, `domain`,
+    `size`) are marked `compileTime` in the schema, and their types come
+    from it.
+- **Stream order follows the text** (`compiler/stream-order-plan.md`,
+  steps 1–3). A writer can't move above an earlier reader, persistent
+  entities get no exception, and calls on one resource, or with effects
+  they don't declare, keep their text order.
+
 Still to do:
 
-- **`onTermination:` for loops.** It is in the loop schema but not
-  implemented. A first version (fire the trigger after the loop ends) is
-  in stridejit's stash "onTermination for loops (validate-everywhere)",
-  not built or tested.
-- **Cross-domain list inputs in multidomain modules are lost** (the
-  `BandLimitedSaw` bug above was worked around, not fixed).
-- **Validate every library declaration.** Library tests only validate
-  what they use. A test that validates each library file needs its
-  package (sibling files: `BiQuad`, `Section`) and, for files that call
-  platform modules, each framework that provides them (`__I2cWriteByte`,
-  the console, MIDI, OSC and serial modules).
-- Add the `-O0`/`-O2` comparison to CI.
-- Prototypes for String, status and list functions (the lowered pointer
-  types need the runtimes' C names).
-- Differential testing: `-O0` against `-O2` first, then a target
-  simulator. (There is no second code generator: stridegen's C++ one is
-  gone.)
+- Differential testing against a target simulator (simavr for AVR).
+- The stream-order plan's `--show-order` dump and steps 4–7.

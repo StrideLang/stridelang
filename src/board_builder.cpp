@@ -985,6 +985,9 @@ std::string generatePicoBoardHeader(const ResolvedHardware &hw,
     ss << "#define STRIDE_PICO_GPIO_ISR_DISPATCH \\\n" << gpioDispatchMacro << "\n";
   }
 
+  // The platformModules' C prototypes, so that the runtimes compiled with
+  // this header check their functions against them
+  ss << platformPrototypesOf(resolvedTree);
   return ss.str();
 }
 
@@ -2642,12 +2645,18 @@ bool buildBoardFirmware(const BoardBuildOptions &opts, std::ostream &out,
           << rtDir.string() << "\n";
       return false;
     }
+    // With the board header first, as for the AVR runtime: its prototypes
+    // check the platformModules' declarations against these functions
     std::vector<std::string> args = {mmcuFlag, "-Os", "-std=gnu11",
                                      "-ffunction-sections", "-fdata-sections",
                                      "-DSTRIDE_RT_NO_STDIO",
-                                     "-I" + rtDir.string()};
+                                     "-I" + rtDir.string(), "-include",
+                                     boardHeaderPath.string()};
     if (hw->recordString("types", "real") == "Float32") {
       args.push_back("-DSTRIDE_RT_REAL_IS_FLOAT");
+    }
+    if (hw->recordString("types", "int") == "Int16") {
+      args.push_back("-DSTRIDE_RT_INT_IS_INT16");
     }
     const std::filesystem::path stringObj = workDir / "strideruntime_string.o";
     args.insert(args.end(),
