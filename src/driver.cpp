@@ -842,6 +842,12 @@ int runStridec(const std::vector<std::string> &args, std::ostream &out,
         err << (warning.severity == strd::LangError::Info ? ": note: "
                                                            : ": warning: ")
             << warning.getMessage() << " [-Worder]\n";
+        // The move the warning offers, as a note on the same line
+        if (warning.moveBelowLine > 0) {
+          err << warning.filename << ":" << warning.lineNumber
+              << ": note: fix: move this stream below line "
+              << warning.moveBelowLine << " [-Worder]\n";
+        }
       }
     }
   }

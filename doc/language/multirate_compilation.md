@@ -144,7 +144,32 @@ upsample.loop.exit:
 
 ---
 
-## 7. Future Extensions: Filter and Interpolation Hooks
+## 7. Reading a Value Written at Another Rate
+
+A stream runs at the rate of the entities it writes. Stages of different
+rates keep the streams' text order (`doc/compiler/stream-order-plan.md`):
+a rate only says how often a stream runs where it is, not where it runs.
+A slower stream holds its value between its runs. So a stream that reads
+an entity written at another rate sees this (`JITMultiRateTest.ReadsAcrossRates`,
+fixture `stream_order_rates.stride`, a 100 Hz domain):
+
+| Writer | Reader | Writer above the reader | Writer below the reader |
+| :--- | :--- | :--- | :--- |
+| 25 Hz (every 4th tick, from the first) | 100 Hz | the value of its last run, 0 to 3 ticks old | 1 to 4 ticks old |
+| 400 Hz (4 runs a tick) | 100 Hz | the last of this tick's 4 values | the last of the previous tick's |
+| 100 Hz | 25 Hz | this tick's value, on the ticks it runs: 1 in 4 | the previous tick's, on the ticks it runs |
+
+The test covers every cell but the last, which follows from the same
+text order.
+
+An unrated entity written from a rated one takes its rate (section 2), so
+`Slow >> Out` runs at 25 Hz and doesn't mix rates. `stride compile
+--warn-order` warns at each read of an entity written at another rate
+(`OtherRateRead`) and says which of these it is.
+
+---
+
+## 8. Future Extensions: Filter and Interpolation Hooks
 
 The multi-rate architecture is designed to support DSP sample rate conversion modules:
 - **Anti-Aliasing Downsampling**: Insertion of sliding-window decimation or finite impulse response (FIR) filters prior to decimation branches.

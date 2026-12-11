@@ -1,8 +1,10 @@
 # Stream order: plan
 
-Status: plan, 2026-12-02. Steps 1–3 and 5 are done, and step 4's warnings
-within a container exist behind `--warn-order` (2026-12-10, see Progress).
-Step 4's remaining items and steps 6 and 7 are not.
+Status: plan, 2026-12-02. Steps 1–3, 5 and 6 are done, step 4's warnings
+within a container exist behind `--warn-order`, and step 7's move fix and
+the API for editors exist (2026-12-11, see Progress). Step 4's remaining
+items and showing the order in Whitebox and the MCP `explain` tool are
+not.
 
 This plan has two goals:
 
@@ -317,3 +319,65 @@ until the library is clean, then make them the default.
   trigger warnings. What is left are previous-tick reads of step 4: 25 in
   hex's flood fill and 1 in Hearthlands (`RaidersHex`, read before it is
   moved), all deliberate.
+- **Step 6** (2026-12-11). A rate doesn't move a stream: the stages of
+  different rates keep the text order, and a slower stream holds its
+  value between its runs. stridejit's `JITMultiRateTest.ReadsAcrossRates`
+  (fixture `stream_order_rates.stride`) pins what a 100 Hz stream sees of
+  a 25 Hz and a 400 Hz writer, above and below it, and what a 25 Hz stream
+  sees of a 100 Hz one; `multirate_compilation.md` section 7 has the
+  table. `--warn-order` now gives `OtherRateRead` at each stream that
+  reads an entity a stream at another rate writes, naming the writer and
+  both rates, and which value it sees: "the value line 27 wrote when it
+  last ran, 1 to 4 ticks old at 100 Hz", or "only the last of every 4
+  values line 28 writes, from before this tick" (test
+  `Resolver.StreamOrderOtherRateRead`). The writer it names is the nearest
+  one above the reader, or else the last one below. Left out: a one-shot
+  domain (rates mean nothing there), and a stream whose written nodes have
+  several rates (`Fast + 1 >> Fast >> Slow`), which no one rate describes.
+  Different domains are not looked at: a domain's streams only see
+  another domain's entities through the order the domains tick in, which
+  `state_machines.md` section 4.2 describes.
+
+  Results: none in the corpus or the 21 games. An unrated entity written
+  from a rated one takes its rate, and the code there only mixes rates
+  that way, so no stream reads across rates; the warning needs both
+  entities to carry their own rate.
+- **Step 7, the move fix** (2026-12-11). A previous-tick read now offers
+  "move this stream below line N" only when the move changes no other
+  value. Moving stream `i` below the writer `j` passes each stream `k`
+  between them; the move is refused when some `k`
+  - writes a name `i` reads, other than the names warned at `i` (those it
+    is meant to fix);
+  - reads or writes a name `i` writes;
+  - depends on `i` with no entity in common (a shared resource,
+    undeclared effects, or a subdomain call).
+
+  The warning then names those lines instead ("moving this stream below
+  line 12 would also change what it shares with line 11"), and
+  `LangError::moveBelowLine` is -1. Otherwise `moveBelowLine` is the
+  writer's line, and `--warn-order` prints the fix as a note:
+  `file:line: note: fix: move this stream below line N`. Tests:
+  `Resolver.StreamOrderMoveFix`, and `moveBelowLine` in
+  `Resolver.StreamOrderWarnings`. Of the corpus's 41 previous-tick reads,
+  25 get the fix; of the games' 51 (hex is listed twice, as
+  `hex.stride` and `hex/hex.stride`), 2.
+- **Step 7, the editors** (2026-12-11), for follow-up in the boardgame and
+  Whitebox repos. `StreamOrder::containers(tree)` gives the order as
+  data: each module and domain (`StreamOrderContainer`: kind, name, file,
+  line) with its streams in run order (`StreamOrderEntry`: text, file,
+  line, column, place in the text, rate, reads, writes); `report()` is
+  now written from it (test: `Resolver.StreamOrderReport`).
+  `StreamOrder::warnings(tree)` gives the warnings, each with its file,
+  line, column, severity, `getMessage()` and `moveBelowLine`. Both take
+  the resolved tree, so:
+  - the MCP `explain` tool and the boardgame CLI can call them on each
+    tree of `GameReader::env()->trees()` after reading a game (`--warn-order`
+    shows the games compile this way with `-I libgame/games`);
+  - Whitebox builds the engine too, and can do the same, or ask boardgame;
+  - libgamedoc can't: it has only the parser, not the resolver. Its rows
+    would take the results from the engine, matched by file and line.
+
+  Missing for the editors: a stream's last line (a fix that moves a stream
+  of several lines needs its extent; `LangError::endLineNumber` and the
+  entries don't have it yet), and stable ids for streams other than file
+  and line.
