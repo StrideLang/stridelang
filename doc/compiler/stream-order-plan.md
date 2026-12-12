@@ -1,10 +1,8 @@
 # Stream order: plan
 
-Status: plan, 2026-12-02. Steps 1–3, 5 and 6 are done, step 4's warnings
-within a container exist behind `--warn-order`, and step 7's move fix and
-the API for editors exist (2026-12-11, see Progress). Step 4's remaining
-items and showing the order in Whitebox and the MCP `explain` tool are
-not.
+Status: plan, 2026-12-02. Steps 1–3 and 5–7 are done, and step 4's
+warnings within a container exist behind `--warn-order` (2026-12-11, see
+Progress). Step 4's remaining items are not.
 
 This plan has two goals:
 
@@ -377,7 +375,28 @@ until the library is clean, then make them the default.
   - libgamedoc can't: it has only the parser, not the resolver. Its rows
     would take the results from the engine, matched by file and line.
 
-  Missing for the editors: a stream's last line (a fix that moves a stream
-  of several lines needs its extent; `LangError::endLineNumber` and the
-  entries don't have it yet), and stable ids for streams other than file
-  and line.
+  Still missing: stable ids for streams other than file and line.
+- **Step 7, a stream's last line** (2026-12-11). `StreamOrderEntry` has
+  `endLine`/`endColumn` and each warning `endLineNumber`/`endColumnNumber`,
+  where the stream's `;` is; `moveBelowLine` is the writer's last line, so
+  the stream goes below all of it. The parser always recorded the end, but
+  two things lost it: `DomainResolver::sliceStreamByDomain` rebuilt each
+  stream from its nodes, and a stream of two nodes took the line of its
+  last node (so a stream on several lines reported its last line as its
+  first), without column or end; each piece now keeps the written stream's
+  location. And the parse cache didn't store a node's end (strideutils
+  serializer format 4 does). Tests: `Basic.StreamsOnSeveralLines`
+  (strideparser), `Resolver.StreamOrderStreamsOnSeveralLines` (stridegen),
+  `ASTSerializerTests.RoundTripNodeEnds` (strideutils).
+- **Step 7, in the editors** (2026-12-11). boardgame: `streamOrderOf(env)`
+  in libgame (`gamestreamorder.hpp`) gathers both for a compiled game's own
+  file; the server's `order` command answers them as JSON
+  (boardgame `doc/server.md`, Stream order); the MCP `check_game` answer
+  has `orderWarnings`, and `explain` with `order: true` adds the run order
+  and the warnings as text (test: `Reader.StreamOrderOfAGame`). Whitebox
+  asks for `order` after each save, with the setup preview, and shows a
+  badge on each block of the logic view's flow whose rows have a warning
+  (its tooltip gives the message and the fix), says in a block's tooltip
+  when its row runs away from where it is written, and underlines the rows
+  in the code view. The web platform's protocol package has the answer's
+  types (`EngineOrderResponse`).
