@@ -10,6 +10,7 @@
 #include "stride/stridegen/componentintegrity.hpp"
 #include "stride/stridegen/hardwareresolver.hpp"
 #include "stride/stridegen/registercheck.hpp"
+#include "stride/stridegen/registergen.hpp"
 #include "stride/stridegen/stridesystem.hpp"
 #include "stride/stridegen/toolmanager.hpp"
 #include "stride/stridejit/strideenvironment.hpp"
@@ -3120,6 +3121,141 @@ int runCheckRegistersCommand(const std::vector<std::string> &args,
     }
   }
   return disagreements + failures == 0 ? 0 : 1;
+}
+
+int runDevicegenCommand(const std::vector<std::string> &args,
+                        const std::string &strideRoot, std::ostream &out,
+                        std::ostream &err) {
+  namespace fs = std::filesystem;
+  std::vector<std::string> sources;
+  std::string root = strideRoot;
+  bool check = false;
+  for (const auto &arg : args) {
+    if (arg == "-h" || arg == "--help") {
+      out << "Usage: stride devicegen [--check] [<source.stride>...]\n\n"
+          << "Writes each device file from its source,\n"
+          << "<STRIDEROOT>/hardware/<family>/sources/<Name>.stride: the\n"
+          << "source's vendorBit, vendorField and vendorMask names become the\n"
+          << "bits the vendor's register description gives them, and the rest\n"
+          << "is copied. The file goes in the family's devices/ (or boards/,\n"
+          << "cores/). The vendor file is the one the source's\n"
+          << "registerDescription names, downloaded into\n"
+          << "<STRIDEROOT>/local/vendor/. Without sources, generates every one.\n\n"
+          << "  --check  write nothing; fail if a file differs from what its\n"
+          << "           source generates\n";
+      return 0;
+    } else if (arg == "--check") {
+      check = true;
+    } else if (arg.rfind("--strideroot=", 0) == 0) {
+      root = arg.substr(13);
+    } else if (!arg.empty() && arg[0] == '-') {
+      err << "stride: error: unknown option '" << arg
+          << "' for 'stride devicegen'\n";
+      return 1;
+    } else {
+      sources.push_back(arg);
+    }
+  }
+  std::error_code ec;
+  if (sources.empty()) {
+    for (const auto &family :
+         fs::directory_iterator(fs::path(root) / "hardware", ec)) {
+      const fs::path dir = family.path() / "sources";
+      if (!fs::is_directory(dir, ec)) {
+        continue;
+      }
+      for (const auto &entry : fs::directory_iterator(dir, ec)) {
+        if (entry.path().extension() == ".stride") {
+          sources.push_back(entry.path().generic_string());
+        }
+      }
+    }
+    std::sort(sources.begin(), sources.end());
+    if (sources.empty()) {
+      err << "stride: error: no sources in " << root
+          << "/hardware/<family>/sources/\n";
+      return 1;
+    }
+  }
+  int failures = 0;
+  for (const auto &sourcePath : sources) {
+    std::ifstream in(sourcePath, std::ios::binary);
+    if (!in) {
+      err << "stride: error: cannot read " << sourcePath << "\n";
+      ++failures;
+      continue;
+    }
+    std::stringstream buffer;
+    buffer << in.rdbuf();
+    const std::string source = buffer.str();
+    const std::string output = deviceSourceOutputPath(sourcePath, source);
+    if (output.empty()) {
+      err << "stride: error: " << sourcePath
+          << " declares no device, board or core\n";
+      ++failures;
+      continue;
+    }
+    auto vendor = deviceSourceVendorFile(source);
+    if (!vendor) {
+      err << "stride: error: " << sourcePath
+          << " names no registerDescription: vendorFile { file: url: "
+             "sha256: }\n";
+      ++failures;
+      continue;
+    }
+    std::string error;
+    const std::string vendorPath = vendorFilePath(*vendor, root, out, error);
+    if (vendorPath.empty()) {
+      err << "stride: error: " << sourcePath << ": " << error << "\n";
+      ++failures;
+      continue;
+    }
+    auto description = readRegisterDescription(vendorPath, &error);
+    if (!description) {
+      err << "stride: error: " << error << "\n";
+      ++failures;
+      continue;
+    }
+    const std::string sourceName =
+        "sources/" + fs::path(sourcePath).filename().string();
+    const auto generated =
+        generateDeviceFile(source, sourceName, *description, vendor->file);
+    if (!generated.errors.empty()) {
+      for (const auto &e : generated.errors) {
+        err << "stride: error: " << e << "\n";
+      }
+      ++failures;
+      continue;
+    }
+    std::string current;
+    {
+      std::ifstream existing(output, std::ios::binary);
+      if (existing) {
+        std::stringstream s;
+        s << existing.rdbuf();
+        current = s.str();
+      }
+    }
+    const std::string summary = std::to_string(generated.fields) +
+                                " register fields from " + vendor->file;
+    if (current == generated.text) {
+      out << output << ": up to date (" << summary << ")\n";
+    } else if (check) {
+      err << "stride: error: " << output << " is not what " << sourcePath
+          << " generates: run stride devicegen\n";
+      ++failures;
+    } else {
+      std::ofstream file(output, std::ios::binary | std::ios::trunc);
+      file << generated.text;
+      if (!file) {
+        err << "stride: error: cannot write " << output << "\n";
+        ++failures;
+        continue;
+      }
+      out << output << ": written (" << summary << ")\n";
+    }
+  }
+  return failures == 0 ? 0 : 1;
 }
 
 } // namespace strd

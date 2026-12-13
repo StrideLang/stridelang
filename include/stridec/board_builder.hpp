@@ -204,4 +204,13 @@ int runCheckRegistersCommand(const std::vector<std::string> &args,
                              std::ostream &out = std::cout,
                              std::ostream &err = std::cerr);
 
+// Implements 'stride devicegen [--check] [<source.stride>...]': writes each
+// device file from its source in hardware/<family>/sources/ and the vendor
+// register description the source names (doc/clocking.md, "Generated device
+// files"). --check writes nothing and fails when a file differs.
+int runDevicegenCommand(const std::vector<std::string> &args,
+                        const std::string &strideRoot,
+                        std::ostream &out = std::cout,
+                        std::ostream &err = std::cerr);
+
 } // namespace strd

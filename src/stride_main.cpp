@@ -45,6 +45,7 @@ void printUsage(const std::string &prog) {
       << "  devices [--json]              List connected serial devices and desktop target\n"
       << "  debug-config [--json] <file>  Print deployment and debug configuration\n"
       << "  check-registers [<Device>...] Compare devices' clock register fields with the vendor's SVD/ATDF\n"
+      << "  devicegen [--check] [<src>...] Write device files from their sources and the vendor's SVD/ATDF\n"
       << "  system list                   List systems and platforms available in STRIDEROOT\n"
       << "  system upgrade [dir] [ver]    Upgrade 'use <System> version' in files within a folder\n"
       << "  component <subcommand>        Manage external Stride components (list, search, install, add, uninstall, outdated, pin, prune, update, check, init, pack, verify)\n"
@@ -1688,6 +1689,11 @@ int main(int argc, char *argv[]) {
   if (firstArg == "check-registers") {
     std::vector<std::string> checkArgs(argv + 2, argv + argc);
     return strd::runCheckRegistersCommand(checkArgs, strideRoot);
+  }
+
+  if (firstArg == "devicegen") {
+    std::vector<std::string> genArgs(argv + 2, argv + argc);
+    return strd::runDevicegenCommand(genArgs, strideRoot);
   }
 
   if (firstArg == "debug-config") {
