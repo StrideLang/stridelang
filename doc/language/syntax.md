@@ -88,6 +88,40 @@ Single * 0.1 >> RealOut;  # computed as Float64
 Count / 4 >> RealOut;     # integer arithmetic streamed to float is evaluated in Int64: 10 / 4 is 2
 ```
 
+### 2.4 String Literals
+String literals can be enclosed in either double quotes (`"..."`) or single quotes (`'...'`) and may span multiple lines. Both forms support C-style escape sequences:
+
+| Escape | Meaning |
+|---|---|
+| `\\` | Backslash (`\`) |
+| `\"` | Double quote (`"`) |
+| `\'` | Single quote (`'`) |
+| `\n`, `\r`, `\t` | Newline, carriage return, horizontal tab |
+| `\0` | Null byte (`0x00`) |
+| `\a`, `\b`, `\f`, `\v` | Bell, backspace, form feed, vertical tab |
+| `\xHH` | Byte specified by two hexadecimal digits (e.g., `\x41` is `A`) |
+| `\` + newline | Line continuation (omits the backslash and following newline / CRLF) |
+
+Unknown escape sequences (such as `\q`) and malformed hex escapes (such as `\x4` or `\xGG`) produce a parse error (`InvalidLiteral`).
+
+```stride
+greeting: "Say \"hello\"\n"
+contraction: 'It\'s ready'
+```
+
+#### Raw String Literals
+Prefixing a string literal with `r` (`r"..."` or `r'...'`) disables all escape processing and preserves backslashes verbatim. Raw strings are useful for Windows file paths and embedded C++ code templates:
+
+```stride
+executable: r'C:\Program Files\CMake\bin\cmake.exe'
+trailingSlash: r'C:\Users\Andres\bin\'
+domainFunctionCode: r'
+    std::cout << "\nRunning...\n";
+'
+```
+
+Because backslashes have no special meaning inside a raw string, a raw string may end with a backslash, and cannot contain its own closing quote character (use the other quote delimiter or a normal escaped string when needed).
+
 ---
 
 ## 3. Declarations
@@ -214,6 +248,8 @@ gain: 0.75
 | **Entity Type** | `[a-z][A-Za-z0-9_]*` | Entity type / declaration keyword | `signal`, `domain`, `module` |
 | **Property Name** | `[a-z][A-Za-z0-9_]*` | Keys for properties and ports | `default`, `rate`, `in`, `out` |
 | **Literals / Keywords** | `on`, `off`, `none` | Reserved literals for state/null | `default: off`, `reset: none` |
+| **String Literal** | `"..."` or `'...'` | Escaped text (C-style `\` escapes) | `"say \"hi\"\n"`, `'it\'s ok'` |
+| **Raw String Literal** | `r"..."` or `r'...'` | Verbatim text (no escape processing) | `r'C:\path\bin\'` |
 | **Entity Declaration** | `entityType EntityName { ... }` | Single entity declaration | `signal Cutoff { ... }` |
 | **Array Declaration** | `entityType EntityName[Size] { ... }` | Array entity declaration | `signal Voices[4] { ... }` |
 | **Generator Declaration** | `entityType EntityName[Var in Range] { ... }` | Parameterized template generator | `item Items[I in 0..3] { ... }` |
