@@ -11,7 +11,7 @@ Stride is designed around **deterministic, zero-heap, statically bounded memory*
 | Primitive | Mutability & Lifetime | Access Pattern | Typical Use Cases |
 | :--- | :--- | :--- | :--- |
 | **`constant`** | Immutable after compile time or `<Domain>_load` (`onLoad`) | Scalar or fixed array (`T[i]`) | Lookup tables, window shapes, topology maps (`constant_fill.stride`) |
-| **`signal`** | Local stack/register or inferred persistent ($z^{-1}$) in `__state` | Scalar or fixed array (`S[i]`) | Filter states (`Section`), delay lines (`FractionalDelay::Line`), wavetables (`TableOscillator`), scratch |
+| **`signal`** | Local stack/register or persistent ($z^{-1}$, via `.previous`, `persistent: on`, `reset:`, or def-use) in `__state` | Scalar or fixed array (`S[i]`, `S.previous[i]`) | Filter states (`Section`), delay lines (`FractionalDelay::Line`), wavetables (`TableOscillator`), scratch |
 | **`buffer`** | Rolling ring, FIFO, overlap-add, or table storage (`mode: Buffer::Mode*`) | Sequential push (`x >> B`), frame peek (`B.frame`, `B.ready`), or random-access (`Buffer::ModeTable`) | FFT windows, sliding/hopped framing, DMA ping-pong, cross-domain double-buffered blocks (`buffers.md`) |
 | **`string`** | Fixed `maxSize` char buffer (`<name>__chars`) + caller-stack scratch | Value/view (`StrideStringView`) | Bounded text formatting/parsing without heap allocation |
 

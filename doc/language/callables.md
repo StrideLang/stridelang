@@ -12,7 +12,7 @@ Input >> Smooth(amount: 0.5) >> Output;
 
 | Category | Execution Trigger | State Between Invocations | Stream Evaluation |
 | :--- | :--- | :--- | :--- |
-| **`module`** | Evaluated on every call from its stream | **Stateful** (maintains values in entities read before written) | Evaluated once per call |
+| **`module`** | Evaluated on every call from its stream | **Stateful** (maintains values in internal entities using `.previous`, `persistent: on`, or `reset:`) | Evaluated once per call |
 | **`reaction`** | Evaluated when its trigger switch/event is `on` | **Stateless** (resets to defaults on each execution) | Evaluated once per trigger event |
 | **`loop`** | Evaluated on call from its stream | **Stateless** across external calls | Repeated until `until` / `terminateWhen` is `on` |
 
@@ -94,7 +94,7 @@ An entity that a module reads *before* writing preserves its value from one invo
 module Input >> Accumulator(reset: switch Reset { default: off }) >> Output {
     code: [
         signal Acc { default: 0 type: Int reset: Reset }
-        Acc + Input >> Acc;   # Acc is read before written: retained as persistent state
+        Acc.previous + Input >> Acc;   # explicit previous-tick read: Acc is retained as persistent state
         Acc >> Output;
     ]
 }
@@ -102,6 +102,9 @@ module Input >> Accumulator(reset: switch Reset { default: off }) >> Output {
 
 - **Stateless Allocas**: Entities that are always written before being read are treated as local stack variables or registers, incurring zero persistent memory overhead.
 - **Explicit Resets**: Entities configured with `reset: TriggerEntity` reset to their `default` value whenever the trigger condition evaluates to `on`.
+- **Explicit Previous-Tick Reads (`X.previous`, `Arr.previous[I]`)**: Use `.previous` before any write to `X` in the container to read the previous tick's value without triggering `--warn-order` (`PreviousTickRead`), which also implies persistence.
+- **Explicit Persistence (`persistent: on`)**: Internal `signal`, `switch`, and `string` entities written conditionally (for example, inside a `reaction` above a current-tick read) or elementwise can declare `persistent: on` directly.
+- **Port & Container Restrictions**: Port-bound entities (`ports:`) and local entities declared inside a `reaction` or `loop` cannot use `.previous` or `persistent: on`. See [State Persistence and Previous-Tick Reads](state_and_previous_tick.md).
 
 ---
 

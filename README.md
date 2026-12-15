@@ -249,6 +249,7 @@ cpack --config build/CPackConfig.cmake -C Release
 * **[Syntax & AST Terminology](doc/language/syntax.md)**: Official syntactic constructs, casing rules, numeric literals, declaration kinds, streams, and functional invocations.
 * **[Data Types](doc/language/types.md)**: Fixed-width integer and float types, framework aliases (`Int`, `Real`, `Size`), promotion rules, lossy conversion reporting, and schema types.
 * **[Callables: Modules, Reactions & Loops](doc/language/callables.md)**: Stream-signature headers, state retention in modules, event triggering in reactions, short-circuit loops, and input/output sizing.
+* **[State Persistence and Previous-Tick Reads](doc/language/state_and_previous_tick.md)**: Stream text-order semantics, explicit previous-tick feedback (`X.previous`, `Arr.previous[I]`), `persistent: on` declarations for occasional writes, port and container rules, and `--warn-order` diagnostics.
 * **[State Machines](doc/language/state_machines.md)**: Declarative hierarchical statecharts, discrete tick semantics, lifecycle hooks (`onEntry`, `onProcess`, `onExit`), guards, orthogonal regions, and history pseudo-states.
 * **[Buffer Entities & Window Framing](doc/language/buffers.md)**: Fixed-capacity ring stores, sliding windows, hopping rates, trigger modes, and zero-copy frame peeking into reactions.
 * **[Buffers & Frequency Domain Processing](doc/language/buffers_and_frequency_domain.md)**: Design specification for buffer storage, windowing, and block-based frequency domain processing.

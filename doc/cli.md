@@ -121,6 +121,8 @@ Any `--flag=<val>` option that takes a value also accepts `--flag <val>`.
 | `-fvectorize`, `-fno-vectorize` | Enable or disable loop vectorization flags. |
 | `-funroll-loops`, `-fno-unroll-loops` | Enable or disable loop unrolling flags. |
 | `-Wconversion`, `--report-conversions` | Emit compiler warnings (`file:line:col: warning: ... [-Wconversion]`) for potentially lossy numeric conversions. |
+| `--show-order` | Print each module's and domain's streams in run order with their source lines, reads, and writes. |
+| `--warn-order` | Emit stream-order warnings (`[-Worder]`) for bare previous-tick reads (where `.previous` was omitted), overwritten entities, reactive phase ordering, and cross-rate reads (see [State Persistence and Previous-Tick Reads](language/state_and_previous_tick.md)). |
 | `--strict` | Make a String write that can be cut off an error. |
 | `--no-validate` | Skip the program checks run after resolving (see [Program checks](#program-checks)). |
 
@@ -132,7 +134,8 @@ After resolving the program, `stride compile`, `stride build` and `stride flash`
 - properties a type doesn't have, and values of the wrong type;
 - array, bundle and loop iterator sizes;
 - reads across domains that share no parent domain or connection;
-- resources a call needs that its domain doesn't provide, such as `PrintLn` in a domain without the serial port.
+- resources a call needs that its domain doesn't provide, such as `PrintLn` in a domain without the serial port;
+- `.previous` and `persistent: on` misuse (on module port entities, on `reaction`/`loop` locals, or reading `X.previous` after a write to `X` in the same container).
 
 The code generator compiles past some of these, for example by dropping a reset it can't find, so a program can build and still not do what it says. Only problems in the program's own files are reported; the library and frameworks in `STRIDEROOT` are checked by their own tests. Hardware files (a file that declares a `hardwareBoard`, `device` or `core`) are checked against the hardware schema instead. `--no-validate` skips these checks.
 

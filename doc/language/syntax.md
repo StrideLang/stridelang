@@ -228,6 +228,8 @@ gain: 0.75
   ```stride
   OscillatorSignal.out      // Accessing property or port 'out'
   AudioDomain.rate          // Accessing property 'rate'
+  State.previous            // Reading previous tick's value (see state_and_previous_tick.md)
+  History.previous[Idx]     // Reading previous tick's array element at current tick's Idx
   ```
 * **Index Access (`Target[index]`):** Uses bracket notation to address an individual element within an array entity.
   ```stride

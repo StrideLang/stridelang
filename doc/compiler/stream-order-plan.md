@@ -210,6 +210,8 @@ until the library is clean, then make them the default.
 
 - **How is a deliberate previous-tick read written?** (`X.previous`, a
   delay module, ...)
+- **Settled: deliberate previous-tick reads use `X.previous` (and `Arr.previous[I]`).**
+  `previous` (read-only) and `persistent` (`on`/`off`, default `off`) live on `_Stateful` (`signal`, `switch`, `string`). `X.previous` always implies persistence, silences `PreviousTickRead` at that read site (whereas bare `X` before a write—including `Count + 1 >> Count;`—warns), must appear before any write to `X` in the same container, and is disallowed on module port entities and `reaction`/`loop` locals (`persistent: on` follows the same port and container restrictions and explicitly persists state for occasional/partial writes without `.previous`).
 - **How are warnings silenced** when the code can't be made explicit?
 - **Settled: persistent entities get no exception.** "Persistent" means
   the entity keeps its value between ticks (it is read before it is
@@ -400,3 +402,22 @@ until the library is clean, then make them the default.
   when its row runs away from where it is written, and underlines the rows
   in the code view. The web platform's protocol package has the answer's
   types (`EngineOrderResponse`).
+
+- **Step 4, `.previous`, `persistent: on`, and `strideroot` migration** (2026-12-14).
+  Added `_Stateful` (`previous` read-only, `persistent: on/off`) to `_Signal`,
+  `_Switch`, and `_String`. `AstNormalizer::lowerPreviousAccesses` lowers
+  `X.previous` and `Arr.previous[I]` to `EntityNode`/`ArrayNode` tagged with
+  compiler property `"previous"`, implying persistence and silencing
+  `PreviousTickRead` (bare reads before writes, including `Count + 1 >> Count;`,
+  now warn). `CodeValidator::findPersistenceAndPreviousErrors` rejects
+  `.previous` and `persistent: on` on module port entities and `reaction`/`loop`
+  locals, and rejects `X.previous` after a write to `X` in the same container.
+  Also fixed three false-positive sources uncovered during library migration:
+  `propertyInputPort` call arguments were previously recorded as writes in
+  `analyzeContainerStreamDependencies`, intra-tick `loop` locals were treated as
+  cross-tick reads, and mid-stream tees (`A >> X >> B`) were treated as reads
+  before writes. Migrated all 17 stateful `strideroot/library/1.0` files
+  (`Counter` and `Sensors::Conditioning::Debounce` now use internal state
+  entities rather than reading their output port entity); `strideroot/library/1.0`
+  now compiles with 0 `--warn-order` warnings and passes all 137 `stridetest`
+  tests.
