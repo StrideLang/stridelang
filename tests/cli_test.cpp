@@ -705,67 +705,94 @@ TEST_F(StridecDriverTest, ExamplesBuild) {
                        std::istreambuf_iterator<char>());
     programIn.close();
 
-    auto featPos = source.find("feature Board");
-    if (featPos != std::string::npos) {
-      auto lb = source.find('[', featPos);
-      auto rb = source.find(']', lb);
-      ASSERT_NE(lb, std::string::npos);
-      ASSERT_NE(rb, std::string::npos);
-      std::string list = source.substr(lb + 1, rb - lb - 1);
-      std::istringstream iss(list);
-      std::string item;
-      while (std::getline(iss, item, ',')) {
-        auto start = item.find_first_not_of(" \t\r\n");
-        if (start == std::string::npos) {
-          continue;
-        }
-        auto end = item.find_last_not_of(" \t\r\n");
-        std::string variant = item.substr(start, end - start + 1);
-        strd::BoardBuildOptions inspectOpts;
-        inspectOpts.inputFile = program.string();
-        inspectOpts.strideRoot = strideRoot;
-        inspectOpts.featureToggles = {"Board::" + variant};
-        strd::BoardSpec spec;
-        std::string specErr;
-        if (!strd::inspectProgramBoard(inspectOpts, spec, specErr)) {
-          // A variant without a board, such as Desktop
-          buildDesktop(name + "_" + variant, {"Board::" + variant});
-          continue;
-        }
-        if (spec.platformName == "AVR") {
-          if (hasAvr) {
-            build(program, name + "_" + variant, {"Board::" + variant}, ".hex");
-          }
-        } else if (spec.platformName == "Pico") {
-          if (hasPicoSdk) {
-            build(program, name + "_" + variant, {"Board::" + variant}, ".uf2");
-          }
-        }
-      }
-      continue;
-    }
-
-    {
+    // Builds the program with these feature toggles for the platform its
+    // use line picks: AVR and Pico when their toolchains are installed, the
+    // desktop when it names no board. Other platforms (STM32) are not built
+    // here. Returns whether the program is an AVR one.
+    auto buildFor = [&](const std::string &label,
+                        const std::vector<std::string> &features) {
       strd::BoardBuildOptions inspectOpts;
       inspectOpts.inputFile = program.string();
       inspectOpts.strideRoot = strideRoot;
+      inspectOpts.featureToggles = features;
       strd::BoardSpec spec;
       std::string specErr;
       if (!strd::inspectProgramBoard(inspectOpts, spec, specErr)) {
-        buildDesktop(name, {});
+        buildDesktop(label, features); // no board, such as Desktop
+        return false;
+      }
+      if (spec.platformName == "AVR") {
+        if (hasAvr) {
+          build(program, label, features, ".hex");
+        }
+        return true;
+      }
+      if (spec.platformName == "Pico" && hasPicoSdk) {
+        build(program, label, features, ".uf2");
+      }
+      return false;
+    };
+
+    // A feature whose variants pick the use line (feature Board, feature
+    // Setup): every variant is built.
+    bool builtVariants = false;
+    for (size_t featPos = source.find("feature ");
+         featPos != std::string::npos;
+         featPos = source.find("feature ", featPos + 8)) {
+      if (featPos > 0 && source[featPos - 1] != '\n') {
+        continue; // not at the start of a line
+      }
+      const auto nameEnd = source.find_first_of(" \t{\r\n", featPos + 8);
+      const std::string feature = source.substr(featPos + 8, nameEnd - featPos - 8);
+      bool picksUse = false;
+      for (size_t at = source.find("@with(" + feature + "::");
+           at != std::string::npos && !picksUse;
+           at = source.find("@with(" + feature + "::", at + 1)) {
+        const auto lineEnd = source.find_first_of("\r\n", at);
+        picksUse = source.substr(at, lineEnd - at).find(") use ") != std::string::npos;
+      }
+      if (!picksUse) {
         continue;
       }
+      const auto lb = source.find('[', featPos);
+      const auto rb = source.find(']', lb);
+      if (lb == std::string::npos || rb == std::string::npos) {
+        ADD_FAILURE() << name << ": feature " << feature << " has no variants list";
+        continue;
+      }
+      std::istringstream iss(source.substr(lb + 1, rb - lb - 1));
+      std::string item;
+      while (std::getline(iss, item, ',')) {
+        const auto start = item.find_first_not_of(" \t\r\n");
+        if (start == std::string::npos) {
+          continue;
+        }
+        const auto end = item.find_last_not_of(" \t\r\n");
+        const std::string variant = item.substr(start, end - start + 1);
+        buildFor(name + "_" + variant, {feature + "::" + variant});
+      }
+      builtVariants = true;
     }
-
-    if (!hasAvr) {
+    if (builtVariants) {
       continue;
     }
-    build(program, name, {}, ".hex");
 
+    if (!buildFor(name, {}) || !hasAvr) {
+      continue;
+    }
+
+    // An AVR program with one use line: also built on each other rig in its
+    // folder, imported in place of its own.
     auto usePos = source.find("\nuse ");
-    ASSERT_NE(usePos, std::string::npos) << name << " has no use line";
+    if (usePos == std::string::npos) {
+      ADD_FAILURE() << name << " has no use line";
+      continue;
+    }
     auto onPos = source.find(" on ", usePos);
-    ASSERT_NE(onPos, std::string::npos) << name << " has no use ... on <Board>";
+    if (onPos == std::string::npos) {
+      ADD_FAILURE() << name << " has no use ... on <Board>";
+      continue;
+    }
     auto lineEnd = source.find_first_of("\r\n", onPos);
     const std::string defaultRig = source.substr(onPos + 4, lineEnd - onPos - 4);
     for (const auto &file : std::filesystem::directory_iterator(projectDir)) {
@@ -786,8 +813,10 @@ TEST_F(StridecDriverTest, ExamplesBuild) {
       if (importPos == std::string::npos) {
         importPos = variant.find("import " + defaultRig + "\r");
       }
-      ASSERT_NE(importPos, std::string::npos)
-          << name << " does not import " << defaultRig;
+      if (importPos == std::string::npos) {
+        ADD_FAILURE() << name << " does not import " << defaultRig;
+        break;
+      }
       variant.replace(importPos, 7 + defaultRig.size(),
                       "import " + stem + " as " + defaultRig);
       auto variantPath = projectDir / (".variant_" + stem + ".stride");
