@@ -14,7 +14,7 @@ Input >> Smooth(amount: 0.5) >> Output;
 | :--- | :--- | :--- | :--- |
 | **`module`** | Evaluated on every call from its stream | **Stateful** (maintains values in internal entities using `.previous`, `persistent: on`, or `reset:`) | Evaluated once per call |
 | **`reaction`** | Evaluated when its trigger switch/event is `on` | **Stateless** (resets to defaults on each execution) | Evaluated once per trigger event |
-| **`loop`** | Evaluated on call from its stream | **Stateless** across external calls | Repeated until `until` / `terminateWhen` is `on` |
+| **`loop`** | Evaluated on call from its stream | **Stateless** across external calls | Repeated until `terminateWhen` is `on`, an iterator or sequence runs out, or `maxIterations` is reached |
 
 ---
 
@@ -134,18 +134,27 @@ on >> ProcessAlways(value: SensorIn);            # runs unconditionally every ti
 
 A `loop` executes its streams repetitively within a single tick until a termination condition is met. Loops are stateless across external calls.
 
-### 6.1 Short-Circuit Mode (`until:` / `terminateWhen:`)
-Loops repeat until their termination switch evaluates to `on`:
+### 6.1 Ending a Loop (`terminateWhen:` and `maxIterations:`)
+Loops repeat until their `terminateWhen` switch turns `on`. The loop leaves right after the stream that turns it on; the rest of that iteration does not run.
 
 ```stride
-loop Guess >> SqrtSolver(target: signal Target { default: 2.0 }) >> Result {
-    until: Converged
-    maxIterations: 16
-    code: [
+loop SqrtSolver {
+    ports: [
+        mainInputPort GuessPort { entity: Guess }
+        propertyInputPort TargetPort { name: "target" entity: Target }
+        mainOutputPort OutputPort { entity: Result }
+    ]
+    entities: [
+        signal Guess { type: Real }
+        signal Target { type: Real }
+        signal Result { default: 0.0 type: Real }
         switch Converged { default: off }
-        signal Next { default: 0.0 }
-        signal Diff { default: 0.0 }
-
+        signal Next { default: 0.0 type: Real }
+        signal Diff { default: 0.0 type: Real }
+    ]
+    terminateWhen: Converged
+    maxIterations: 16
+    streams: [
         0.5 * (Guess + Target / Guess) >> Next;
         Next - Guess >> Abs() >> Diff;
         Next >> Guess >> Result;
@@ -153,6 +162,14 @@ loop Guess >> SqrtSolver(target: signal Target { default: 2.0 }) >> Result {
     ]
 }
 ```
+
+Every loop is bounded. A loop that only its `terminateWhen` can end (no `iterator` or `sequence` with a limit) stops after `maxIterations` iterations, 65536 unless it says otherwise. A `maxIterations` written out caps any loop, iterator-driven ones included.
+
+Running into the cap is a failure, not a normal end: the loop's outputs hold what the last iteration computed, its `onTermination` trigger still fires, and `Status::IterationLimit` (64) is set in the domain's status word (`<Domain>.status`, see `Status.stride`). Debug builds log the call's line in the status log.
+
+The validator reports `TerminateWhenNeverWritten` for a loop with no iterator or sequence whose `terminateWhen` switch is one of its own entities and no stream in the loop writes it: only the cap could end such a loop. A switch taken from a port is left alone, since the caller sets it.
+
+Prefer an `iterator` or a `sequence` with a `limit` for counting loops. They give the loop an exact trip count and need no cap. A hand-written counter that stops on `Equal()` never stops if the count is skipped or 0; compare with `GreaterOrEqual()`.
 
 ### 6.2 Loops Sized by Input or Output
 Loops operating over arrays dynamically bind their iteration limits based on port sizes:
