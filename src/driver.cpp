@@ -5,6 +5,7 @@
 #include "stride/stridegen/hardwareresolver.hpp"
 #include "stride/stridegen/streamorder.hpp"
 #include "stride/utils/astfunctions.h"
+#include "stride/utils/logger.h"
 
 #include <cstdlib>
 #include <filesystem>
@@ -149,6 +150,8 @@ bool parseCommandLine(const std::vector<std::string> &args, StridecOptions &opts
       return true;
     } else if (arg == "-v" || arg == "--verbose") {
       opts.verbose = true;
+      // The compiler's trace: each function, call and expression it compiles
+      strd::Logger::enableDebug();
     } else if (arg == "-c") {
       opts.compileOnly = true;
       continue;
