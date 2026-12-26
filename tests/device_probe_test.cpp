@@ -1,4 +1,5 @@
 #include "stridec/device_probe.hpp"
+#include "stride/utils/astfunctions.h"
 
 #include <gtest/gtest.h>
 
@@ -112,15 +113,10 @@ TEST(DeviceProbeTest, IdentifiesPicoFromPicotoolOutput) {
 }
 
 TEST(DeviceProbeTest, LoadsBoardCatalogFromStrideRoot) {
-  std::filesystem::path root =
-      std::filesystem::path(STRIDELANG_TESTS_SOURCE_DIR)
-          .lexically_normal()
-          .parent_path()
-          .parent_path()
-          .parent_path()
-          .parent_path() /
-      "strideroot";
-  if (!std::filesystem::exists(root / "hardware")) {
+  // STRIDEROOT, or the places Stride looks for it: not a path next to these
+  // sources, which a copy of stridelang inside another repo does not have
+  const std::filesystem::path root = strd::ASTFunctions::getDefaultStrideRoot();
+  if (root.empty() || !std::filesystem::exists(root / "hardware")) {
     GTEST_SKIP() << "strideroot/hardware not present at " << root;
   }
 
