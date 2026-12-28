@@ -147,6 +147,7 @@ TEST_F(StridecDriverTest, BoardBuildHelpListsPortOnlyForFlash) {
   EXPECT_NE(out.str().find("--port"), std::string::npos);
   EXPECT_NE(out.str().find("--strict"), std::string::npos);
   EXPECT_NE(out.str().find("--no-validate"), std::string::npos);
+  EXPECT_NE(out.str().find("--no-bounds-check"), std::string::npos);
   out.str("");
   EXPECT_EQ(strd::runBoardBuild({"--help"}, "", false, out, err), 0);
   EXPECT_NE(out.str().find("stride build"), std::string::npos);
@@ -338,6 +339,35 @@ TEST_F(StridecDriverTest, ValidatesProgramUnlessNoValidate) {
   out.str("");
   err.str("");
   EXPECT_EQ(strd::runStridec({"-c", inputFile, "-o", objPath, "--no-validate"},
+                             out, err),
+            0)
+      << err.str();
+  EXPECT_TRUE(std::filesystem::exists(objPath));
+
+  std::filesystem::remove_all(tempDir);
+}
+
+TEST_F(StridecDriverTest, HelpAndCompileAcceptNoBoundsCheck) {
+  EXPECT_EQ(strd::runStridec({"--help"}, out, err), 0);
+  EXPECT_NE(out.str().find("--no-bounds-check"), std::string::npos);
+
+  out.str("");
+  err.str("");
+  std::filesystem::path tempDir =
+      std::filesystem::temp_directory_path() / "stridec_bounds_check_test";
+  std::filesystem::create_directories(tempDir);
+  std::string inputFile = (tempDir / "dyn_array.stride").string();
+  {
+    std::ofstream program(inputFile);
+    program << "signal Arr[4] { default: [1, 2, 3, 4] type: Int }\n"
+            << "signal Idx { default: 0 type: Int }\n"
+            << "signal Out { default: 0 type: Int }\n"
+            << "Arr[Idx] >> Out;\n";
+  }
+  std::string objPath = (tempDir / "out.o").string();
+
+  EXPECT_EQ(strd::runStridec({"-c", inputFile, "-o", objPath,
+                              "--no-bounds-check"},
                              out, err),
             0)
       << err.str();

@@ -2437,6 +2437,7 @@ bool buildBoardFirmware(const BoardBuildOptions &opts, std::ostream &out,
     env.setTarget(triple, cpu, "");
     env.setStrict(opts.strict);
     env.setValidate(opts.validate);
+    env.setBoundsCheck(opts.boundsCheck);
     env.setCacheLine(static_cast<unsigned>(
         std::max<int64_t>(hw->intProperty("cacheLine").value_or(0), 0)));
     if (!opts.systemOverride.empty()) {
@@ -2760,6 +2761,7 @@ void printBoardBuildHelp(std::ostream &os, bool upload) {
      << "  --strict                 Make a String write that can be cut off an error\n"
      << "  --no-validate            Skip the program checks run after resolving\n"
      << "                           (domain resources, rates, sizes, properties)\n"
+     << "  --no-bounds-check        Disable runtime array bounds checks and OOB status\n"
      << "  -I <dir>                Add include search path\n"
      << "  -D <name>, --feature=<name>, --features=<list>\n"
      << "                           Enable feature(s) or variant(s)\n"
@@ -2870,6 +2872,8 @@ int runBoardBuild(const std::vector<std::string> &args,
       opts.strict = true;
     } else if (arg == "--no-validate") {
       opts.validate = false;
+    } else if (arg == "--no-bounds-check") {
+      opts.boundsCheck = false;
     } else if (arg == "--no-default-features") {
       opts.noDefaultFeatures = true;
     } else if (arg == "-v" || arg == "--verbose") {

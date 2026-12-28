@@ -44,6 +44,8 @@ struct BoardBuildOptions {
   bool strict = false;
   // Run CodeValidator after resolving; --no-validate turns it off
   bool validate = true;
+  // Emit runtime bounds checks on dynamic array accesses; --no-bounds-check turns them off
+  bool boundsCheck = true;
   int optimizationLevel = 2;
   // Desktop: the CMake project written next to the program
   std::string projectDir; // empty: <program>_desktop beside the source

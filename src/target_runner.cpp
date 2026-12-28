@@ -446,6 +446,9 @@ void printUnifiedHelp(std::ostream &os, const std::string &mode) {
      << "                           Optimization level (default: 2)\n"
      << "  --strict                 Make a String write that can be cut off an "
         "error\n"
+     << "  --no-validate            Skip the program checks run after resolving\n"
+     << "  --no-bounds-check        Disable runtime array bounds checks and "
+        "OOB status\n"
      << "  -I <dir>                 Add include search path\n"
      << "  -D <name>, --feature=<name>, --features=<list>\n"
      << "                           Enable feature(s) or variant(s)\n"
@@ -562,6 +565,10 @@ bool parseUnifiedOptions(const std::vector<std::string> &args,
       return false;
     } else if (arg == "--strict") {
       opts.strict = true;
+    } else if (arg == "--no-validate") {
+      opts.validate = false;
+    } else if (arg == "--no-bounds-check") {
+      opts.boundsCheck = false;
     } else if (arg == "--no-default-features") {
       opts.noDefaultFeatures = true;
     } else if (arg == "-v" || arg == "--verbose") {
@@ -1304,6 +1311,8 @@ bool buildDesktopTarget(const BoardBuildOptions &opts, std::ostream &out,
   StrideEnvironment env(strideRoot);
   env.setOptimizationLevel(opts.optimizationLevel);
   env.setStrict(opts.strict);
+  env.setValidate(opts.validate);
+  env.setBoundsCheck(opts.boundsCheck);
   for (const auto &inc : opts.includeDirs) {
     env.addIncludePath(inc);
   }
@@ -1454,6 +1463,8 @@ int runUnifiedCommand(const std::vector<std::string> &args,
     StrideEnvironment env(effectiveRoot);
     env.setOptimizationLevel(opts.optimizationLevel);
     env.setStrict(opts.strict);
+    env.setValidate(opts.validate);
+    env.setBoundsCheck(opts.boundsCheck);
     for (const auto &inc : opts.includeDirs) {
       env.addIncludePath(inc);
     }

@@ -90,7 +90,8 @@ void printHelp(std::ostream &os, const char *progName) {
      << "  --domain=<name>, -domain <name>      Specific domain to generate header for\n"
      << "  --strict                             Make a String write that can be cut off an error\n"
      << "  --no-validate                        Skip the program checks run after resolving\n"
-     << "                                       (domain resources, rates, sizes, properties)\n\n"
+     << "                                       (domain resources, rates, sizes, properties)\n"
+     << "  --no-bounds-check                    Disable runtime array bounds checks and OOB status\n\n"
      << "Arduino Pre-built Library Options:\n"
      << "  --emit-arduino-lib=<dir>, --arduino-lib=<dir>\n"
      << "                                       Output an Arduino-compatible precompiled library bundle\n"
@@ -174,6 +175,9 @@ bool parseCommandLine(const std::vector<std::string> &args, StridecOptions &opts
       continue;
     } else if (arg == "--no-validate") {
       opts.validate = false;
+      continue;
+    } else if (arg == "--no-bounds-check") {
+      opts.boundsCheck = false;
       continue;
     } else if (parseOptionWithVal(arg, i, args, "--boardOverride", opts.boardName)) {
       continue;
@@ -510,6 +514,7 @@ bool emitArduinoLibrary(const StridecOptions &opts, std::ostream &out,
     strd::StrideEnvironment headerEnv(opts.strideRoot);
     // Once is enough: the archives below compile the same sources
     headerEnv.setValidate(opts.validate);
+    headerEnv.setBoundsCheck(opts.boundsCheck);
     for (const auto &inc : opts.includeDirs) {
       headerEnv.addIncludePath(inc);
     }
@@ -588,6 +593,9 @@ bool emitArduinoLibrary(const StridecOptions &opts, std::ostream &out,
     std::filesystem::path archivePath = targetDir / ("lib" + libName + ".a");
 
     strd::StrideEnvironment env(opts.strideRoot);
+  env.setStrict(opts.strict);
+  env.setValidate(opts.validate);
+  env.setBoundsCheck(opts.boundsCheck);
   env.setAllowNative(opts.allowNative && !opts.noNative);
   env.setAllowSystemLibs(opts.allowSystemLibs);
   env.setAllowedSystemLibs(opts.allowedSystemLibs);
@@ -804,6 +812,7 @@ int runStridec(const std::vector<std::string> &args, std::ostream &out,
   }
   env.setStrict(opts.strict);
   env.setValidate(opts.validate);
+  env.setBoundsCheck(opts.boundsCheck);
 
   if (opts.verbose) {
     out << "Compiling " << opts.inputFiles.size() << " Stride file(s):\n";

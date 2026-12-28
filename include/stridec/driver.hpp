@@ -81,6 +81,8 @@ struct StridecOptions {
   bool strict = false;
   // Run CodeValidator after resolving; --no-validate turns it off
   bool validate = true;
+  // Emit runtime bounds checks on dynamic array accesses; --no-bounds-check turns them off
+  bool boundsCheck = true;
   bool debugInfo = false;
   std::string debugInfoLevel = "none";
   int optimizationLevel = -1;
