@@ -592,7 +592,11 @@ bool emitArduinoLibrary(const StridecOptions &opts, std::ostream &out,
     std::filesystem::path tempObj = targetDir / (libName + ".o");
     std::filesystem::path archivePath = targetDir / ("lib" + libName + ".a");
 
+    std::string features = !opts.targetFeatures.empty() ? opts.targetFeatures : target.features;
     strd::StrideEnvironment env(opts.strideRoot);
+    // Before generating IR: the sizes, offsets and pointer-sized integers
+    // computed then, and the optimizer's cost model, come from the target
+    env.setTarget(target.triple, target.cpu, features);
   env.setStrict(opts.strict);
   env.setValidate(opts.validate);
   env.setBoundsCheck(opts.boundsCheck);
@@ -622,7 +626,6 @@ bool emitArduinoLibrary(const StridecOptions &opts, std::ostream &out,
       return false;
     }
 
-    std::string features = !opts.targetFeatures.empty() ? opts.targetFeatures : target.features;
     if (!env.emitObjectFile(tempObj.string(), target.triple, target.cpu, features, "static", opts.codeModel)) {
       err << "stridec: error: failed to emit object file for target " << target.mcu << "\n";
       return false;
