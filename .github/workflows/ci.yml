@@ -84,7 +84,8 @@ jobs:
           STRIDEROOT: ${{ github.workspace }}/_stride_deps/strideroot
         run: |
           cmake --build build --config Release --target stridelang_tests
-          ctest --test-dir build -R "Stridec|Cli|CrossCompile|CMakeIntegration" --output-on-failure -C Release
+          # -R matches the names CTest knows (add_test), not gtest suites
+          ctest --test-dir build -R '^(stridelang_tests|StrideCMakeIntegrationTest)$' --no-tests=error --output-on-failure -C Release
 
       - name: Test CPack Packaging
         working-directory: build
