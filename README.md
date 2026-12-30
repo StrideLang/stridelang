@@ -13,7 +13,7 @@ The official Ahead-Of-Time (AOT) compiler, runtime toolchain, and build system i
 ## Features
 
 - **Ahead-Of-Time (AOT) Native Compilation**: Compiles `.stride` source files into native machine object files (`.o`).
-- **C99/C++ API Generation**: Automatically emits clean C header files (`.h`) declaring `<Domain>_init(void)` and `<Domain>_process(...)`.
+- **C99/C++ API Generation**: Automatically emits clean C header files (`.h`) declaring `<Domain>_init(void)` and `<Domain>_process(...)`. See [Calling a program from C](doc/c_interface.md).
 - **Target Architectures & MCUs**:
   - **Raspberry Pi Pico / RP2040 / RP2350** (`thumbv6m-none-eabi`, `thumbv8m.main-none-eabi`)
   - **STM32** (ARM Cortex-M0+, Cortex-M3, Cortex-M4, Cortex-M7, Cortex-M33)

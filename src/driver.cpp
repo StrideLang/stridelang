@@ -600,6 +600,8 @@ bool emitArduinoLibrary(const StridecOptions &opts, std::ostream &out,
   env.setStrict(opts.strict);
   env.setValidate(opts.validate);
   env.setBoundsCheck(opts.boundsCheck);
+  // The functions the generated header declares
+  env.setHostInterface(true);
   env.setAllowNative(opts.allowNative && !opts.noNative);
   env.setAllowSystemLibs(opts.allowSystemLibs);
   env.setAllowedSystemLibs(opts.allowedSystemLibs);
@@ -816,6 +818,8 @@ int runStridec(const std::vector<std::string> &args, std::ostream &out,
   env.setStrict(opts.strict);
   env.setValidate(opts.validate);
   env.setBoundsCheck(opts.boundsCheck);
+  // The functions the generated header declares
+  env.setHostInterface(true);
 
   if (opts.verbose) {
     out << "Compiling " << opts.inputFiles.size() << " Stride file(s):\n";

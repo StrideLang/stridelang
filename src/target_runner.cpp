@@ -1313,6 +1313,8 @@ bool buildDesktopTarget(const BoardBuildOptions &opts, std::ostream &out,
   env.setStrict(opts.strict);
   env.setValidate(opts.validate);
   env.setBoundsCheck(opts.boundsCheck);
+  // The functions the generated header declares
+  env.setHostInterface(true);
   for (const auto &inc : opts.includeDirs) {
     env.addIncludePath(inc);
   }

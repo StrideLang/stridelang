@@ -105,7 +105,7 @@ Any `--flag=<val>` option that takes a value also accepts `--flag <val>`.
 | :--- | :--- |
 | `-c` | Compile to an object file. This is the default; the flag is accepted for Clang compatibility, and with it an `-o <file>.elf` name is treated as an object file. |
 | `-o <file>` | Output object file (`.o` / `.obj`) or static archive (`.a`). A `.hex` (or, without `-c`, `.elf`) output is an error that points to `stride build`. |
-| `--emit-header=<file>`, `-emit-header=<file>`, `--header-out=<file>`, `-header-out=<file>` | Generate a C99/C++ interface header (`.h`) declaring domain functions and structs. |
+| `--emit-header=<file>`, `-emit-header=<file>`, `--header-out=<file>`, `-header-out=<file>` | Generate a C99/C++ interface header (`.h`) declaring the domain functions. See [Calling a program from C](c_interface.md). |
 | `--domain=<name>`, `-domain <name>` | Restrict generated C header declarations to a specific domain. |
 | `--emit-domain-state` | Emit zero-initialized `__stride_<Domain>_state` global byte arrays into object output for bare-metal runtimes. |
 | `-femit-all-functions`, `--emit-all-functions`, `-compile-functions`, `--compile-functions` | Force code generation for all root-level modules/functions even if unused by a domain. |

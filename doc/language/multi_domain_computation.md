@@ -63,7 +63,7 @@ _domainDefinition ControlDomain {
 ```
 
 ### 2.2 Domain Lifecycle Functions
-Every compiled domain provides a standardized lifecycle API:
+Every compiled domain provides a standardized lifecycle API. These are the functions runtimes and drivers call, with the domain's state block; a C or C++ application uses the ones in the generated header instead, which take no state ([Calling a program from C](../c_interface.md)):
 
 | Phase | Generated C API | Responsibilities |
 | :--- | :--- | :--- |
