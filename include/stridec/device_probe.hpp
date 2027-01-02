@@ -19,12 +19,25 @@ struct UsbDeviceInfo {
   std::string description; // Optional OS device description
 };
 
+// How a debug probe recognizes a chip: the bits of a register it can read and
+// what they hold, from the device's `debugId`. Chips can share one.
+struct DebugId {
+  uint32_t address = 0;
+  uint32_t mask = 0;
+  uint32_t value = 0;
+};
+inline bool operator==(const DebugId &a, const DebugId &b) {
+  return a.address == b.address && a.mask == b.mask && a.value == b.value;
+}
+
 struct BoardCatalogEntry {
   std::string boardName;
   std::string deviceName;
   std::vector<std::string> platforms;
   std::vector<std::string> usbIds; // Uppercase "VID:PID"
   std::string meta;
+  std::optional<DebugId> debugId;    // the device's
+  std::vector<std::string> flashers; // the kinds it can be flashed with
 };
 
 struct ProbedDevice {
@@ -34,6 +47,7 @@ struct ProbedDevice {
   std::string description; // Optional OS device description
   std::vector<std::string> boards;    // Candidate or confirmed board names
   std::string device;                 // Identified MCU/device if probed
+  std::optional<DebugId> debugId;     // What a debug probe read, if one did
   std::vector<std::string> platforms; // Supporting platforms for matched boards
   std::string probeMethod;            // "usb", "picotool", "openocd", "probe-rs"
   bool confirmed = false;             // True if uniquely identified
@@ -64,15 +78,17 @@ void applyProbedDeviceMatch(std::vector<ProbedDevice> &devices,
                             const std::vector<BoardCatalogEntry> &catalog,
                             const std::string &vidPidHint = "");
 
-// Maps an STM32 DBGMCU_IDCODE (bits [11:0] DEV_ID) to a Stride device name.
-std::string identifyStm32FromIdcode(uint32_t idcode);
+// The catalog's device whose debugId the output of OpenOCD's `mdw` shows
+// (the first when several share it). Empty when none does, or when registers
+// of different families both seem to match.
+std::string identifyDeviceByDebugId(const std::string &output,
+                                    const std::vector<BoardCatalogEntry> &catalog);
 
-// Parses OpenOCD `mdw` output for CPUID (0xE000ED00) and DBGMCU_IDCODE
-// (0x40015800 / 0xE0042000) into a Stride device name.
-std::string identifyStm32FromOpenOcdOutput(const std::string &output);
-
-// Parses `picotool info` output into a Stride device name ("RP2040" / "RP2350").
-std::string identifyPicoFromPicotoolOutput(const std::string &output);
+// The device that the output of a flasher's tool names ("chip: RP2040"), of
+// those the catalog flashes with it.
+std::string identifyDeviceByName(const std::string &output,
+                                 const std::string &flasher,
+                                 const std::vector<BoardCatalogEntry> &catalog);
 
 // Full discovery: enumerates serial + USB devices, matches against the board
 // catalog, and optionally runs non-destructive tool probes.
@@ -80,17 +96,19 @@ std::vector<ProbedDevice>
 probeConnectedDevices(const ProbeOptions &opts,
                       std::ostream *verboseOut = nullptr);
 
-// Runs `picotool info` and returns the identified Pico device ("RP2040" /
-// "RP2350"), or empty string if no Pico is detected or picotool fails.
+// Runs `picotool info` and returns the device of the catalog it names, or an
+// empty string if none is detected or picotool fails.
 // When `responded` is non-null, sets it to true iff `picotool info` exited 0.
-std::string probePicoDeviceWithPicotool(const std::string &picotoolExe,
-                                        bool *responded = nullptr);
+std::string probeDeviceWithPicotool(const std::string &picotoolExe,
+                                    const std::vector<BoardCatalogEntry> &catalog,
+                                    bool *responded = nullptr);
 
 struct TargetBoardIdentity {
   std::string boardName;
   std::vector<std::string> layers; // All layer names in ResolvedHardware::chain()
   std::string deviceName;          // ResolvedHardware::layerName(HardwareKind::Device)
   std::vector<std::string> usbIds; // Uppercase "VID:PID"
+  std::optional<DebugId> debugId;  // the device's
 };
 
 enum class BoardCheckStatus {

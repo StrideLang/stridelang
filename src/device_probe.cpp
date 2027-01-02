@@ -65,6 +65,29 @@ std::string extractVidPidFromHardwareId(const std::string &hwId) {
   return {};
 }
 
+std::string hexAddress(uint32_t address) {
+  char text[16];
+  std::snprintf(text, sizeof(text), "0x%08X", address);
+  return text;
+}
+
+// What the device's debugId says, when it is complete.
+std::optional<DebugId> debugIdOf(const ResolvedHardware &hw) {
+  const auto address = hw.recordInt("debugId", "register");
+  const auto mask = hw.recordInt("debugId", "mask");
+  const auto value = hw.recordInt("debugId", "value");
+  if (!address || !mask || !value) {
+    return std::nullopt;
+  }
+  return DebugId{static_cast<uint32_t>(*address), static_cast<uint32_t>(*mask),
+                 static_cast<uint32_t>(*value)};
+}
+
+bool flashesWith(const BoardCatalogEntry &entry, const std::string &flasher) {
+  return std::find(entry.flashers.begin(), entry.flashers.end(), flasher) !=
+         entry.flashers.end();
+}
+
 bool captureCommandOutput(const std::string &exe,
                           const std::vector<std::string> &args,
                           std::string &output, int &exitCode) {
@@ -174,6 +197,9 @@ bool captureCommandOutput(const std::string &exe,
   return true;
 #endif
 }
+
+// The USB vendor of the ST-LINK, the debug probe asked with OpenOCD
+constexpr const char *kStLinkVendor = "0483:";
 
 bool isStLinkVidPid(const std::string &vidPid) {
   static constexpr const char *kStLinkIds[] = {
@@ -392,6 +418,10 @@ std::vector<BoardCatalogEntry> loadBoardCatalog(const std::string &strideRoot) {
       item.deviceName = hw->layerName(HardwareKind::Device);
       item.platforms = resolver.platformsSupporting(*hw);
       item.meta = hw->stringProperty("meta");
+      item.debugId = debugIdOf(*hw);
+      for (const auto &flasher : hw->flashers()) {
+        item.flashers.push_back(flasher.kind);
+      }
       for (const auto &u : hw->nameListProperty("usb")) {
         item.usbIds.push_back(toUpperStr(u));
       }
@@ -520,8 +550,17 @@ void applyProbedDeviceMatch(std::vector<ProbedDevice> &devices,
 
   std::vector<std::string> matchingBoards;
   std::vector<std::string> matchingPlatforms;
+  std::optional<DebugId> debugId;
   for (const auto &entry : catalog) {
-    if (entry.deviceName == deviceName) {
+    if (entry.deviceName == deviceName && entry.debugId) {
+      debugId = entry.debugId;
+      break;
+    }
+  }
+  for (const auto &entry : catalog) {
+    // A debug probe can't tell apart chips that share their debugId
+    if (entry.deviceName == deviceName ||
+        (debugId && entry.debugId && *entry.debugId == *debugId)) {
       matchingBoards.push_back(entry.boardName);
       mergeUniqueSorted(matchingPlatforms, entry.platforms);
     }
@@ -548,6 +587,7 @@ void applyProbedDeviceMatch(std::vector<ProbedDevice> &devices,
     if (overlaps) {
       dev.boards = std::move(narrowed);
       dev.device = deviceName;
+      dev.debugId = debugId;
       dev.platforms.clear();
       for (const auto &b : dev.boards) {
         for (const auto &entry : catalog) {
@@ -567,6 +607,7 @@ void applyProbedDeviceMatch(std::vector<ProbedDevice> &devices,
   ProbedDevice probed;
   probed.kind = "probe";
   probed.device = deviceName;
+  probed.debugId = debugId;
   probed.boards = std::move(matchingBoards);
   probed.platforms = std::move(matchingPlatforms);
   probed.probeMethod = probeMethod;
@@ -574,52 +615,44 @@ void applyProbedDeviceMatch(std::vector<ProbedDevice> &devices,
   devices.push_back(std::move(probed));
 }
 
-std::string identifyStm32FromIdcode(uint32_t idcode) {
-  const uint32_t devId = idcode & 0xFFFu;
-  switch (devId) {
-  case 0x467:
-    return "STM32G0B1RE";
-  case 0x413:
-    return "STM32F407VG";
-  case 0x449:
-    return "STM32F746NG";
-  case 0x451:
-    return "STM32F767ZI";
-  default:
-    return {};
-  }
-}
-
-std::string identifyStm32FromOpenOcdOutput(const std::string &output) {
-  uint32_t cpuid = 0;
-  if (!parseMdwAddressValue(output, "0xE000ED00", cpuid)) {
-    return {};
-  }
-  const uint32_t partNo = (cpuid >> 4) & 0xFFFu;
-  uint32_t idcode = 0;
-  if (partNo == 0xC60) {
-    // Cortex-M0+ (STM32G0): DBG_IDCODE is at 0x40015800.
-    if (!parseMdwAddressValue(output, "0x40015800", idcode)) {
+std::string
+identifyDeviceByDebugId(const std::string &output,
+                        const std::vector<BoardCatalogEntry> &catalog) {
+  const BoardCatalogEntry *found = nullptr;
+  for (const auto &entry : catalog) {
+    if (!entry.debugId) {
+      continue;
+    }
+    uint32_t held = 0;
+    if (!parseMdwAddressValue(output, hexAddress(entry.debugId->address),
+                              held) ||
+        (held & entry.debugId->mask) != entry.debugId->value) {
+      continue;
+    }
+    if (found && !(*found->debugId == *entry.debugId)) {
       return {};
     }
-  } else {
-    // Cortex-M4 / M7 (STM32F4 / STM32F7): DBGMCU_IDCODE is at 0xE0042000.
-    if (!parseMdwAddressValue(output, "0xE0042000", idcode)) {
-      return {};
+    if (!found) {
+      found = &entry;
     }
   }
-  return identifyStm32FromIdcode(idcode);
+  return found ? found->deviceName : std::string();
 }
 
-std::string identifyPicoFromPicotoolOutput(const std::string &output) {
+std::string
+identifyDeviceByName(const std::string &output, const std::string &flasher,
+                     const std::vector<BoardCatalogEntry> &catalog) {
   const std::string upper = toUpperStr(output);
-  if (upper.find("RP2350") != std::string::npos) {
-    return "RP2350";
+  std::string found;
+  for (const auto &entry : catalog) {
+    // The longest name: one can begin with another
+    if (flashesWith(entry, flasher) &&
+        entry.deviceName.size() > found.size() &&
+        upper.find(toUpperStr(entry.deviceName)) != std::string::npos) {
+      found = entry.deviceName;
+    }
   }
-  if (upper.find("RP2040") != std::string::npos) {
-    return "RP2040";
-  }
-  return {};
+  return found;
 }
 
 std::vector<ProbedDevice>
@@ -636,13 +669,18 @@ probeConnectedDevices(const ProbeOptions &opts, std::ostream *verboseOut) {
     return devices;
   }
 
-  // 1. Probe Raspberry Pi Pico / Pico 2 via picotool if a 2E8A USB device is
-  //    present (or if no USB devices were enumerated).
-  const bool hasPicoUsb = std::any_of(
-      devices.begin(), devices.end(), [](const ProbedDevice &d) {
-        return toUpperStr(d.vidPid).rfind("2E8A:", 0) == 0;
+  // 1. Ask picotool if a board it flashes may be connected (or if no USB
+  //    devices were enumerated).
+  const bool hasPicotoolBoard = std::any_of(
+      devices.begin(), devices.end(), [&catalog](const ProbedDevice &d) {
+        return std::any_of(
+            catalog.begin(), catalog.end(), [&d](const BoardCatalogEntry &e) {
+              return flashesWith(e, "picotool") &&
+                     std::find(d.boards.begin(), d.boards.end(),
+                               e.boardName) != d.boards.end();
+            });
       });
-  if (hasPicoUsb || devices.empty()) {
+  if (hasPicotoolBoard || devices.empty()) {
     const std::string picotoolExe = findInstalledPicotool(opts.strideRoot);
     if (!picotoolExe.empty()) {
       std::string out;
@@ -651,20 +689,28 @@ probeConnectedDevices(const ProbeOptions &opts, std::ostream *verboseOut) {
         *verboseOut << "  [probe] " << picotoolExe << " info\n";
       }
       if (captureCommandOutput(picotoolExe, {"info"}, out, rc) && rc == 0) {
-        if (const std::string picoDev = identifyPicoFromPicotoolOutput(out);
-            !picoDev.empty()) {
-          applyProbedDeviceMatch(devices, picoDev, "picotool", catalog, "2E8A:");
+        if (const std::string device =
+                identifyDeviceByName(out, "picotool", catalog);
+            !device.empty()) {
+          applyProbedDeviceMatch(devices, device, "picotool", catalog);
         }
       }
     }
   }
 
-  // 2. Probe STM32 via OpenOCD if an ST-LINK is present and not yet confirmed.
+  // 2. Read the identity registers the catalog's devices declare, via OpenOCD,
+  //    if an ST-LINK is present and its board not yet confirmed.
   const bool hasUnconfirmedStLink = std::any_of(
       devices.begin(), devices.end(), [](const ProbedDevice &d) {
         return isStLinkVidPid(d.vidPid) && !d.confirmed;
       });
-  if (hasUnconfirmedStLink) {
+  std::set<uint32_t> idRegisters;
+  for (const auto &entry : catalog) {
+    if (entry.debugId) {
+      idRegisters.insert(entry.debugId->address);
+    }
+  }
+  if (hasUnconfirmedStLink && !idRegisters.empty()) {
     const std::string openocdExe = findInstalledOpenOcd(opts.strideRoot);
     if (!openocdExe.empty()) {
       std::string out;
@@ -682,6 +728,10 @@ probeConnectedDevices(const ProbeOptions &opts, std::ostream *verboseOut) {
             (openocdDir.parent_path() / "share" / "openocd" / "scripts")
                 .generic_string());
       }
+      std::string readIds;
+      for (uint32_t address : idRegisters) {
+        readIds += "probe.cpu mdw " + hexAddress(address) + "; ";
+      }
       args.insert(
           args.end(),
           {"-f", "interface/stlink.cfg",
@@ -692,19 +742,17 @@ probeConnectedDevices(const ProbeOptions &opts, std::ostream *verboseOut) {
            "dap create probe.dap -chain-position probe.cpu; "
            "target create probe.cpu cortex_m -dap probe.dap; "
            "adapter speed 4000; "
-           "init; "
-           "probe.cpu mdw 0xE000ED00; "
-           "probe.cpu mdw 0x40015800; "
-           "probe.cpu mdw 0xE0042000; "
-           "shutdown"});
+           "init; " +
+               readIds + "shutdown"});
       if (opts.verbose && verboseOut) {
         *verboseOut << "  [probe] " << openocdExe
-                    << " -f interface/stlink.cfg (SWD CPUID/IDCODE)\n";
+                    << " -f interface/stlink.cfg (SWD identity registers)\n";
       }
       if (captureCommandOutput(openocdExe, args, out, rc) && rc == 0) {
-        if (const std::string stm32Dev = identifyStm32FromOpenOcdOutput(out);
-            !stm32Dev.empty()) {
-          applyProbedDeviceMatch(devices, stm32Dev, "openocd", catalog, "0483:");
+        if (const std::string device = identifyDeviceByDebugId(out, catalog);
+            !device.empty()) {
+          applyProbedDeviceMatch(devices, device, "openocd", catalog,
+                                 kStLinkVendor);
         }
       }
     }
@@ -713,8 +761,10 @@ probeConnectedDevices(const ProbeOptions &opts, std::ostream *verboseOut) {
   return devices;
 }
 
-std::string probePicoDeviceWithPicotool(const std::string &picotoolExe,
-                                        bool *responded) {
+std::string
+probeDeviceWithPicotool(const std::string &picotoolExe,
+                        const std::vector<BoardCatalogEntry> &catalog,
+                        bool *responded) {
   if (responded) {
     *responded = false;
   }
@@ -729,43 +779,18 @@ std::string probePicoDeviceWithPicotool(const std::string &picotoolExe,
   if (responded) {
     *responded = true;
   }
-  return identifyPicoFromPicotoolOutput(out);
+  return identifyDeviceByName(out, "picotool", catalog);
 }
 
 namespace {
 
-uint32_t stm32DevIdForDeviceName(const std::string &deviceName) {
-  const std::string upper = toUpperStr(deviceName);
-  if (upper == "STM32G0B1RE") {
-    return 0x467;
-  }
-  if (upper == "STM32F407VG") {
-    return 0x413;
-  }
-  if (upper == "STM32F746NG") {
-    return 0x449;
-  }
-  if (upper == "STM32F767ZI" || upper == "STM32F769BI") {
-    // STM32F76x/F77x share DBGMCU DEV_ID 0x451.
-    return 0x451;
-  }
-  return 0;
-}
-
-bool devicesAreCompatible(const std::string &detectedDevice,
-                          const std::string &targetDevice,
-                          const std::string &probeMethod) {
-  if (toUpperStr(detectedDevice) == toUpperStr(targetDevice)) {
-    return true;
-  }
-  if (probeMethod == "openocd") {
-    const uint32_t detId = stm32DevIdForDeviceName(detectedDevice);
-    const uint32_t tgtId = stm32DevIdForDeviceName(targetDevice);
-    if (detId != 0 && detId == tgtId) {
-      return true;
-    }
-  }
-  return false;
+// Whether the connected device can be the target's: by name or, as chips can
+// share the identity a debug probe reads, by that.
+bool devicesAreCompatible(const ProbedDevice &detected,
+                          const TargetBoardIdentity &target) {
+  return toUpperStr(detected.device) == toUpperStr(target.deviceName) ||
+         (detected.debugId && target.debugId &&
+          *detected.debugId == *target.debugId);
 }
 
 bool listContainsCaseInsensitive(const std::vector<std::string> &items,
@@ -786,7 +811,7 @@ bool deviceIsIdentifiable(const ProbedDevice &dev) {
 bool deviceMatchesTarget(const ProbedDevice &dev,
                          const TargetBoardIdentity &target) {
   if (!dev.device.empty() && !target.deviceName.empty()) {
-    return devicesAreCompatible(dev.device, target.deviceName, dev.probeMethod);
+    return devicesAreCompatible(dev, target);
   }
   if (!dev.boards.empty()) {
     for (const auto &board : dev.boards) {
@@ -856,6 +881,7 @@ TargetBoardIdentity targetIdentityFromHardware(const ResolvedHardware &hw) {
   TargetBoardIdentity id;
   id.boardName = hw.name();
   id.deviceName = hw.layerName(HardwareKind::Device);
+  id.debugId = debugIdOf(hw);
   for (const auto &layer : hw.chain()) {
     if (!layer.name.empty()) {
       id.layers.push_back(layer.name);

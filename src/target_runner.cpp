@@ -1499,8 +1499,10 @@ int runUnifiedCommand(const std::vector<std::string> &args,
       void *state = nullptr;
     };
     std::vector<DesktopDomainInstance> runnable;
+    const std::string rootDomain = ASTQuery::getRootDomainName(
+        env.trees().empty() ? nullptr : env.trees().front());
     for (const auto &layout : env.getStateLayouts()) {
-      if (layout.domain == "RootDomain") continue;
+      if (layout.domain == rootDomain) continue;
       auto procArgs = env.getFunctionArgs(layout.domain + "_process");
       bool onlyStateArgs = !procArgs.empty();
       for (const auto &a : procArgs) {

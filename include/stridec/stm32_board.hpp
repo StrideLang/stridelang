@@ -54,16 +54,12 @@ struct Stm32I2cBus {
   bool active = true;
   std::string peripheral;
   int64_t base = 0;
-  int ipVersion = 0; // 1 = stm32.i2c.v1 (F4), 2 = stm32.i2c.v2 (F7/G0)
+  std::string ip; // the peripheral's ip, which names its driver
   std::string clock;
   int64_t clockHz = 0;
   int64_t speedHz = 100000;
   int64_t enableRegister = 0;
   int enableBit = 0;
-  uint32_t v1FreqMhz = 0; // stm32.i2c.v1 CR2.FREQ
-  uint32_t v1Ccr = 0;     // stm32.i2c.v1 CCR (with F/S bit)
-  uint32_t v1Trise = 0;   // stm32.i2c.v1 TRISE
-  uint32_t v2Timingr = 0; // stm32.i2c.v2 TIMINGR
   uint32_t timeoutMs = 50;
   bool internalPullUp = false;
   int64_t sdaAf = 4;
@@ -91,6 +87,9 @@ struct Stm32Board {
 bool resolveStm32Board(const ResolvedHardware &hw, Stm32Board &out,
                        std::string &error,
                        const std::set<std::string> *activeI2cPorts = nullptr);
+
+// The name of an ip's driver in C: "stm32.i2c.v2" is stm32_i2c_v2.
+std::string i2cDriverSymbol(const std::string &ip);
 
 // The header the runtime is compiled with (-include stride_board.h).
 std::string stm32BoardHeader(const ResolvedHardware &hw,

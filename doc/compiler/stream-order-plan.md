@@ -84,8 +84,12 @@ it is what the text shows. Under it:
 
 - Moving a writer above an earlier reader is a **bug** to fix (step 2), not
   something to warn about.
-- Once that is fixed, the scheduler can only reorder streams that share no
-  entity and no resource. Those moves don't change any values.
+- Once that is fixed, the scheduler could still reorder streams that share
+  no entity and no resource. **Settled: it doesn't.** Streams run exactly in
+  the order they are written. Reordering gained nothing, and was only as safe
+  as the compiler's knowledge of every effect: writes inside reactions and
+  loops, and calls several modules deep, were missed, so prints and random
+  draws could change places.
 - What is left to warn about:
   - side effects (step 3);
   - reactive phase order (step 5);
@@ -200,8 +204,7 @@ until the library is clean, then make them the default.
 
 ## Done when
 
-- The scheduler never moves a stream above one it shares an entity or a
-  resource with.
+- Streams run in the order they are written.
 - Steps 4–6 have tests, and the strideroot library and the boardgame games
   build without order warnings.
 - `state_machines.md` states the full reactive order.

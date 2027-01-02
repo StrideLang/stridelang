@@ -1,6 +1,6 @@
-// Unit tests for STM32 I2C timing synthesis (stm32.i2c.v1 CCR/TRISE and
-// stm32.i2c.v2 TIMINGR) and lazy bus activation in resolveStm32Board /
-// stm32BoardHeader.
+// Unit tests for what stride_board.h tells the STM32 I2C drivers about a
+// board's buses (stm32_i2c_driver_test.cpp tests what the drivers make of it),
+// and lazy bus activation in resolveStm32Board / stm32BoardHeader.
 
 #include "gtest/gtest.h"
 
@@ -23,7 +23,7 @@ std::string portableI2cExampleDir() {
 
 } // namespace
 
-TEST(Stm32I2cBoard, F4DiscoveryV1TimingAndLazyActivation) {
+TEST(Stm32I2cBoard, F4DiscoveryBusAndLazyActivation) {
   HardwareResolver resolver(ASTFunctions::getDefaultStrideRoot());
   resolver.addSearchDirectory(portableI2cExampleDir());
 
@@ -44,21 +44,27 @@ TEST(Stm32I2cBoard, F4DiscoveryV1TimingAndLazyActivation) {
   const auto &sensor = board.i2cBuses[1];
   EXPECT_EQ(sensor.name, "SensorBus");
   EXPECT_TRUE(sensor.active);
-  EXPECT_EQ(sensor.ipVersion, 1);
+  EXPECT_EQ(sensor.ip, "stm32.i2c.v1");
   EXPECT_EQ(sensor.clockHz, 42000000);
   EXPECT_EQ(sensor.speedHz, 400000);
-  EXPECT_EQ(sensor.v1FreqMhz, 42u);
-  // 42 MHz / (3 * 400 kHz) = 35 (0x23), with F/S bit (0x8000) -> 0x8023
-  EXPECT_EQ(sensor.v1Ccr, 0x8023u);
-  // floor(42 * 300 / 1000) + 1 = 13
-  EXPECT_EQ(sensor.v1Trise, 13u);
 
   const std::string header = stm32BoardHeader(*hw, board);
   EXPECT_NE(header.find("#define STRIDE_I2C_COUNT 2"), std::string::npos);
-  EXPECT_NE(header.find("8023UL"), std::string::npos) << header;
+  EXPECT_NE(header.find("#define STRIDE_I2C_DRIVERS(X) X(stm32_i2c_v1)\n"),
+            std::string::npos)
+      << header;
+  EXPECT_NE(header.find("#define STRIDE_I2C_CHECK_stm32_i2c_v1(X) \\\n"
+                        "  X(\"SensorBus ("),
+            std::string::npos)
+      << header;
+  EXPECT_NE(header.find("UL, 42000000UL, 400000UL, 0x"), std::string::npos)
+      << header;
+  EXPECT_NE(header.find("AudioI2c (not used) */ UNUSED_BUS()"),
+            std::string::npos)
+      << header;
 }
 
-TEST(Stm32I2cBoard, F746DiscoveryV2Timing) {
+TEST(Stm32I2cBoard, F746DiscoveryBus) {
   HardwareResolver resolver(ASTFunctions::getDefaultStrideRoot());
   resolver.addSearchDirectory(portableI2cExampleDir());
 
@@ -74,10 +80,9 @@ TEST(Stm32I2cBoard, F746DiscoveryV2Timing) {
   const auto &sensor = board.i2cBuses[0];
   EXPECT_EQ(sensor.name, "SensorBus");
   EXPECT_TRUE(sensor.active);
-  EXPECT_EQ(sensor.ipVersion, 2);
+  EXPECT_EQ(sensor.ip, "stm32.i2c.v2");
   EXPECT_EQ(sensor.clockHz, 54000000);
   EXPECT_EQ(sensor.speedHz, 400000);
-  EXPECT_NE(sensor.v2Timingr, 0u);
 
   const std::string header = stm32BoardHeader(*hw, board);
   EXPECT_NE(header.find("#define STRIDE_I2C_COUNT 1"), std::string::npos);

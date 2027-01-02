@@ -33,6 +33,14 @@ target_link_libraries(stridelang_tests PRIVATE
 
 )
 
+# strideroot's STM32 I2C drivers, run on this computer. A copy of stridelang
+# inside another repo has no strideroot to take them from.
+if (STRIDEROOT AND EXISTS "${STRIDEROOT}/drivers/i2c/stm32_i2c_common.h")
+    target_sources(stridelang_tests PRIVATE stm32_i2c_driver_test.cpp)
+    set_source_files_properties(stm32_i2c_driver_test.cpp PROPERTIES
+        INCLUDE_DIRECTORIES "${STRIDEROOT}/drivers/i2c")
+endif()
+
 target_compile_definitions(stridelang_tests PRIVATE
     "-DSTRIDELANG_TESTS_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/data/\""
 )

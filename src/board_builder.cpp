@@ -477,6 +477,122 @@ static std::string platformPrototypesOf(const ASTNode &compiledTree) {
   return {};
 }
 
+// The I2C ports the program uses, which the I2C pass recorded on the tree.
+std::set<std::string> activeI2cPortsOf(const ASTNode &tree) {
+  std::set<std::string> ports;
+  auto prop = tree ? tree->getCompilerProperty("activeI2cPorts") : nullptr;
+  if (prop && prop->getNodeType() == AST::List) {
+    for (const auto &item : prop->getChildren()) {
+      if (std::string name = ASTQuery::valueText(item); !name.empty()) {
+        ports.insert(name);
+      }
+    }
+  }
+  return ports;
+}
+
+// The file that drives each I2C peripheral the program uses: the driver for
+// ip "a.b.c" is strideroot/drivers/i2c/a.b.c.c, so a new one needs no change
+// here. False with a message when there is none.
+bool i2cDriverSources(const ResolvedHardware &hw,
+                      const std::set<std::string> &activePorts,
+                      const std::string &strideRoot,
+                      std::vector<std::filesystem::path> &sources,
+                      std::ostream &err) {
+  const std::filesystem::path dir =
+      std::filesystem::absolute(std::filesystem::path(strideRoot) / "drivers" /
+                                "i2c");
+  for (const auto &port : hw.i2cPorts()) {
+    if (activePorts.count(port.name) == 0) {
+      continue;
+    }
+    auto periph = hw.peripheral(port.controller);
+    const std::string ip = periph ? periph->ip : std::string();
+    const std::filesystem::path source = dir / (ip + ".c");
+    if (ip.empty() || !std::filesystem::exists(source)) {
+      err << "stride: error: " << hw.name() << ": no I2C driver for i2cPort '"
+          << port.name << "'s controller '" << port.controller << "' (ip \""
+          << ip << "\"): expected " << source.generic_string() << "\n";
+      return false;
+    }
+    if (std::find(sources.begin(), sources.end(), source) == sources.end()) {
+      sources.push_back(source);
+    }
+  }
+  return true;
+}
+
+// The I2C buses of an AVR board, in its own order, for drivers/i2c: where
+// each peripheral and its pins are and what clock and speed it has. False with
+// a message when the board's data leaves something out.
+bool writeAvrI2cBuses(const ResolvedHardware &hw,
+                      const std::set<std::string> &activePorts,
+                      std::ostream &ss, std::string &error) {
+  const auto ports = hw.i2cPorts();
+  if (activePorts.empty() || ports.empty()) {
+    return true;
+  }
+  auto fail = [&](const I2cPortConfig &port, const std::string &what) {
+    error = hw.name() + ": i2cPort '" + port.name + "' " + what;
+    return false;
+  };
+  ss << "#define STRIDE_I2C_COUNT " << ports.size() << "\n"
+     << "#define STRIDE_I2C_BUSES(BUS, UNUSED_BUS)";
+  for (const auto &port : ports) {
+    ss << " \\\n  ";
+    if (activePorts.count(port.name) == 0) {
+      ss << "UNUSED_BUS()";
+      continue;
+    }
+    auto periph = hw.peripheral(port.controller);
+    if (!periph || periph->kind != "i2c" || !periph->base) {
+      return fail(port, "controller '" + port.controller +
+                            "' must be an i2c peripheral with its address "
+                            "(@ 0x...)");
+    }
+    int64_t clockHz = 0;
+    if (hasClockTree(hw)) {
+      const PeripheralClock clock =
+          peripheralClock(hw, evaluateClockTree(hw), port.controller);
+      if (!clock.ok) {
+        error = clock.error;
+        return false;
+      }
+      clockHz = clock.hz;
+    } else {
+      const CoreClock core = coreClock(hw);
+      if (!core.hz) {
+        error = core.error;
+        return false;
+      }
+      clockHz = *core.hz;
+    }
+    if (port.speedHz <= 0) {
+      return fail(port, "needs a speed above 0 Hz");
+    }
+    ss << "BUS(\"" << port.name << " (" << port.controller << ")\", "
+       << *periph->base << "u, " << clockHz << "L, " << port.speedHz << "L, "
+       << port.timeoutMs << "u, "
+       << (port.pullUps == "InternalPullUp" ? 1 : 0) << "u";
+    for (const auto &[role, label] :
+         {std::pair{"sda", port.sda}, std::pair{"scl", port.scl}}) {
+      auto pin = hw.boardPin(label);
+      auto gpio = pin ? hw.gpioPort(pin->port) : std::nullopt;
+      if (!gpio || !gpio->direction) {
+        return fail(port, std::string(role) + " " +
+                              (label.empty() ? "is missing"
+                                             : label + " is no pin with a "
+                                                       "port of the board"));
+      }
+      ss << ", " << gpio->output << "u, " << *gpio->direction << "u, "
+         << gpio->input << "u, " << (1 << pin->bit) << "u";
+    }
+    ss << ")";
+  }
+  ss << "\n";
+  return true;
+}
+
 std::string generateBoardHeader(const ResolvedHardware &hw,
                                 std::string &errorMsg,
                                 const ASTNode &resolvedTree) {
@@ -636,7 +752,7 @@ std::string generateBoardHeader(const ResolvedHardware &hw,
         resources[decl->getName()] = decl;
       } else if (et == "gpioPin") {
         gpioPins[decl->getName()] = decl;
-      } else if (et == "_domainDefinition" || et == "gameDefinition") {
+      } else if (ASTQuery::isDomain(decl)) {
         auto execProp = decl->getPropertyValue("execution");
         if (execProp &&
             (stripQ(ASTQuery::getNodeName(execProp)) == "ExecutionInterrupt" || (execProp->getCompilerProperty("resolvedFrom") && stripQ(ASTQuery::getNodeName(execProp->getCompilerProperty("resolvedFrom"))) == "ExecutionInterrupt") || (execProp->getNodeType() == AST::Int && std::static_pointer_cast<ValueNode>(execProp)->getIntValue() == 1))) {
@@ -750,90 +866,8 @@ std::string generateBoardHeader(const ResolvedHardware &hw,
       ss << "#define STRIDE_ISR_INIT \\\n" << isrInitMacro << "\n";
     }
 
-    // Active I2C buses (AVR TWI): emit compile-time TWBR/TWSR timing and pin
-    // register table when the program uses at least one I2C bus.
-    std::set<std::string> activeI2cPorts;
-    if (auto prop = resolvedTree->getCompilerProperty("activeI2cPorts");
-        prop && prop->getNodeType() == AST::List) {
-      for (const auto &item : prop->getChildren()) {
-        if (item && item->getNodeType() == AST::String) {
-          activeI2cPorts.insert(
-              std::static_pointer_cast<ValueNode>(item)->getStringValue());
-        }
-      }
-    }
-    const auto i2cPorts = hw.i2cPorts();
-    if (!activeI2cPorts.empty() && !i2cPorts.empty()) {
-      int64_t fCpu = hw.intProperty("clock").value_or(0);
-      if (fCpu <= 0) {
-        if (auto cc = coreClock(hw); cc.hz && *cc.hz > 0) {
-          fCpu = *cc.hz;
-        }
-      }
-      if (fCpu <= 0) {
-        fCpu = 16000000;
-      }
-      ss << "#define STRIDE_I2C_COUNT " << i2cPorts.size() << "\n";
-      ss << "#define STRIDE_I2C_BUSES_INIT \\\n";
-      for (size_t i = 0; i < i2cPorts.size(); ++i) {
-        const auto &p = i2cPorts[i];
-        bool isActive = activeI2cPorts.count(p.name) > 0;
-        if (!isActive) {
-          ss << "  { 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u }";
-        } else {
-          auto periph = hw.peripheral(p.controller);
-          int64_t base = (periph && periph->base) ? *periph->base : 0xB8;
-          int64_t speed = p.speedHz > 0 ? p.speedHz : 100000;
-          // SCL = F_CPU / (16 + 2 * TWBR * prescaler)
-          static const int64_t kPrescalers[4] = {1, 4, 16, 64};
-          uint8_t twsrPresc = 0;
-          uint8_t twbrVal = 72;
-          for (uint8_t ps = 0; ps < 4; ++ps) {
-            int64_t denom = 2 * kPrescalers[ps];
-            int64_t raw = (fCpu / speed - 16 + denom - 1) / denom;
-            if (raw < 0) {
-              raw = 0;
-            }
-            if (raw <= 255) {
-              twsrPresc = ps;
-              twbrVal = static_cast<uint8_t>(raw);
-              break;
-            }
-          }
-          auto resolveAvrPin = [&](const std::string &label, int &outReg,
-                                   int &dirReg, int &inReg, int &mask) {
-            auto bp = hw.boardPin(label);
-            if (!bp) {
-              return;
-            }
-            auto gp = hw.gpioPort(bp->port);
-            if (!gp) {
-              return;
-            }
-            outReg = static_cast<int>(gp->output);
-            dirReg = static_cast<int>(gp->direction.value_or(0));
-            inReg = static_cast<int>(gp->input);
-            mask = 1 << bp->bit;
-          };
-          int sdaOut = 0, sdaDir = 0, sdaIn = 0, sdaMask = 0;
-          int sclOut = 0, sclDir = 0, sclIn = 0, sclMask = 0;
-          resolveAvrPin(p.sda, sdaOut, sdaDir, sdaIn, sdaMask);
-          resolveAvrPin(p.scl, sclOut, sclDir, sclIn, sclMask);
-          int internalPu = (p.pullUps == "InternalPullUp") ? 1 : 0;
-          int64_t timeoutMs = p.timeoutMs > 0 ? p.timeoutMs : 50;
-          ss << "  { 1u, " << base << "u, " << int(twbrVal) << "u, "
-             << int(twsrPresc) << "u, " << timeoutMs << "u, " << internalPu
-             << "u, " << sdaOut << "u, " << sdaDir << "u, " << sdaIn << "u, "
-             << sdaMask << "u, " << sclOut << "u, " << sclDir << "u, " << sclIn
-             << "u, " << sclMask << "u }";
-        }
-        if (i + 1 < i2cPorts.size()) {
-          ss << ", \\";
-        }
-        ss << "\n";
-      }
-    }
-    if (false) {
+    if (!writeAvrI2cBuses(hw, activeI2cPortsOf(resolvedTree), ss, errorMsg)) {
+      return {};
     }
   }
 
@@ -915,7 +949,7 @@ std::string generatePicoBoardHeader(const ResolvedHardware &hw,
       if (!mask.empty()) {
         gpioPins[decl->getName()] = {bit, mask};
       }
-    } else if (et == "_domainDefinition" || et == "gameDefinition") {
+    } else if (ASTQuery::isDomain(decl)) {
       auto execProp = decl->getPropertyValue("execution");
       if (execProp &&
           (stripQ(ASTQuery::getNodeName(execProp)) == "ExecutionInterrupt" ||
@@ -1407,9 +1441,7 @@ bool flashWithOpenOcd(const ResolvedHardware &hw,
   if (runSubprocess(openocdExe, args, opts.verbose, out) != 0) {
     err << "stride: error: OpenOCD SWD flash failed (check probe connection and target)\n";
 #ifdef _WIN32
-    const std::string device = toLower(hw.layerName(HardwareKind::Device));
-    if (device.rfind("stm32", 0) == 0 &&
-        toLower(ifaceCfg).find("stlink") != std::string::npos) {
+    if (toLower(ifaceCfg).find("stlink") != std::string::npos) {
       err << "hint: on Windows, OpenOCD requires a WinUSB driver for 'ST-Link Debug' (Interface 0).\n"
           << "      Install STM32CubeCLT / STSW-LINK009 (or the STM32 VS Code Extension),\n"
           << "      or use Zadig to install WinUSB on 'ST-Link Debug (Interface 0)'.\n";
@@ -1459,11 +1491,12 @@ bool flashPicoWithPicotool(const std::filesystem::path &uf2Path,
 
   constexpr int kMaxWaitSeconds = 60;
   const std::string targetDevice = hw.layerName(HardwareKind::Device);
+  const std::vector<BoardCatalogEntry> catalog = loadBoardCatalog(strideRoot);
   for (int i = 0; i < kMaxWaitSeconds * 2; ++i) {
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     bool responded = false;
     const std::string detectedDevice =
-        probePicoDeviceWithPicotool(picotoolExe, &responded);
+        probeDeviceWithPicotool(picotoolExe, catalog, &responded);
     if (responded) {
       if (!opts.noBoardCheck && !detectedDevice.empty() &&
           !targetDevice.empty() &&
@@ -1875,18 +1908,7 @@ bool buildAndUploadStm32Firmware(const BoardBuildOptions &opts,
   // Everything about the chip and board comes from its Stride data.
   Stm32Board board;
   std::string boardError;
-  std::set<std::string> activeI2cPorts;
-  if (compiledTree) {
-    if (auto prop = compiledTree->getCompilerProperty("activeI2cPorts");
-        prop && prop->getNodeType() == AST::List) {
-      for (const auto &item : prop->getChildren()) {
-        std::string name = ASTQuery::valueText(item);
-        if (!name.empty()) {
-          activeI2cPorts.insert(name);
-        }
-      }
-    }
-  }
+  const std::set<std::string> activeI2cPorts = activeI2cPortsOf(compiledTree);
   if (!resolveStm32Board(hw, board, boardError, &activeI2cPorts)) {
     err << "stride: error: " << boardError << "\n";
     return false;
@@ -1941,42 +1963,21 @@ bool buildAndUploadStm32Firmware(const BoardBuildOptions &opts,
       "-DSTRIDE_JIT_INCLUDE_DIR=" +
           std::filesystem::absolute(rtDir).generic_string()};
   {
-    std::vector<std::string> extraSources;
-    bool needV1 = false;
-    bool needV2 = false;
-    for (const auto &bus : board.i2cBuses) {
-      if (!bus.active) {
-        continue;
-      }
-      if (bus.ipVersion == 1) {
-        needV1 = true;
-      } else if (bus.ipVersion == 2) {
-        needV2 = true;
-      }
+    std::vector<std::filesystem::path> extraSources;
+    if (!i2cDriverSources(hw, activeI2cPorts, strideRoot, extraSources, err)) {
+      return false;
     }
-    if (needV1 || needV2) {
-      const std::filesystem::path i2cDriverDir =
-          std::filesystem::path(strideRoot) / "drivers" / "i2c";
-      extraSources.push_back(
-          std::filesystem::absolute(i2cDriverDir / "stm32_i2c_dispatch.c")
-              .generic_string());
-      if (needV1) {
-        extraSources.push_back(
-            std::filesystem::absolute(i2cDriverDir / "stm32.i2c.v1.c")
-                .generic_string());
-      }
-      if (needV2) {
-        extraSources.push_back(
-            std::filesystem::absolute(i2cDriverDir / "stm32.i2c.v2.c")
-                .generic_string());
-      }
+    if (!extraSources.empty()) {
+      extraSources.insert(extraSources.begin(),
+                          extraSources.front().parent_path() /
+                              "stm32_i2c_dispatch.c");
     }
     std::string joinedSources;
     for (size_t i = 0; i < extraSources.size(); ++i) {
       if (i > 0) {
         joinedSources += ";";
       }
-      joinedSources += extraSources[i];
+      joinedSources += extraSources[i].generic_string();
     }
     configArgs.push_back("-DSTRIDE_EXTRA_RUNTIME_SOURCES=" + joinedSources);
   }
@@ -2589,36 +2590,13 @@ bool buildBoardFirmware(const BoardBuildOptions &opts, std::ostream &out,
   // On-demand per-IP AVR I2C drivers: compile strideroot/drivers/i2c/<ip>.c
   // ONLY for active I2C ports used by the program.
   if (compiledTree) {
-    std::set<std::string> activeI2cPorts;
-    if (auto prop = compiledTree->getCompilerProperty("activeI2cPorts");
-        prop && prop->getNodeType() == AST::List) {
-      for (const auto &item : prop->getChildren()) {
-        if (item && item->getNodeType() == AST::String) {
-          activeI2cPorts.insert(
-              std::static_pointer_cast<ValueNode>(item)->getStringValue());
-        }
-      }
+    std::vector<std::filesystem::path> drivers;
+    if (!i2cDriverSources(*hw, activeI2cPortsOf(compiledTree), strideRoot,
+                          drivers, err)) {
+      return false;
     }
-    std::set<std::string> activeIps;
-    for (const auto &port : hw->i2cPorts()) {
-      if (activeI2cPorts.count(port.name) == 0) {
-        continue;
-      }
-      if (auto periph = hw->peripheral(port.controller);
-          periph && !periph->ip.empty()) {
-        activeIps.insert(periph->ip);
-      }
-    }
-    const std::filesystem::path i2cDir =
-        std::filesystem::path(strideRoot) / "drivers" / "i2c";
-    for (const auto &ip : activeIps) {
-      const std::filesystem::path drvSrc = i2cDir / (ip + ".c");
-      if (!std::filesystem::exists(drvSrc)) {
-        err << "stride: error: AVR I2C driver not found for IP '" << ip
-            << "': " << drvSrc.string() << "\n";
-        return false;
-      }
-      const std::filesystem::path drvObj = workDir / (ip + ".o");
+    for (const auto &drvSrc : drivers) {
+      const std::filesystem::path drvObj = workDir / (drvSrc.stem().string() + ".o");
       if (runSubprocess(avrGcc,
                         {mmcuFlag, fCpuFlag, "-Os", "-std=gnu11",
                          "-ffunction-sections", "-fdata-sections", "-include",
