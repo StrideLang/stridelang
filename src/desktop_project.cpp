@@ -453,7 +453,10 @@ bool writeDesktopProject(StrideEnvironment &env,
        << rate << " |\n";
   }
   bool anySettings = false;
-  for (const auto &[domain, settings] : plan.runtimeSettings) {
+  for (const auto &entry : plan.runtimeSettings) {
+    // Not structured bindings: a lambda can't capture those before C++20
+    const auto &domain = entry.first;
+    const auto &settings = entry.second;
     if (settings.empty() ||
         std::none_of(domains.begin(), domains.end(),
                      [&](const auto &d) { return d.name == domain; })) {
